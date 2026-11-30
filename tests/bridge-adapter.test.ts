@@ -28,6 +28,205 @@ import {
 } from './fixtures/copilot-models.ts';
 
 const BASE = 'https://api.enterprise.githubcopilot.com';
+const autoSnapshot: CatalogSnapshot = {
+  generation: 1,
+  models: projectCatalog({
+    data: modelsPayload.data.map((row) => ({
+      ...row,
+      ...(['gpt-6', 'claude-sonnet-5'].includes(row.id)
+        ? {billing: {auto_discount: 0}}
+        : {}),
+      ...(row.id === 'kimi-k3'
+        ? {
+            billing: {auto_discount: 0},
+            capabilities: {
+              ...row.capabilities,
+              limits: {
+                max_context_window_tokens: 120_000,
+                max_output_tokens: 8_000,
+              },
+            },
+          }
+        : {}),
+    })),
+  }),
+};
+
+function autoAdapter(
+  fetch?: typeof globalThis.fetch,
+  hidden: readonly string[] = [],
+) {
+  return adapter(
+    {catalog: {ready: async () => autoSnapshot}, ...(fetch ? {fetch} : {})},
+    hidden,
+  ).instance;
+}
+
+test('Auto is offered only for a marked pool and can be hidden independently', async () => {
+  assert.equal(
+    (await autoAdapter().listModels('copilot-bridge'))[0]?.id,
+    'auto',
+  );
+  assert.equal(
+    (await autoAdapter(undefined, ['auto']).listModels('copilot-bridge')).some(
+      ({id}) => id === 'auto',
+    ),
+    false,
+  );
+  assert.equal(
+    (await adapter().instance.listModels('copilot-bridge')).some(
+      ({id}) => id === 'auto',
+    ),
+    false,
+  );
+  const resolved = await autoAdapter().resolveModel('copilot-bridge', 'auto');
+  assert.equal(resolved.reasoning, undefined);
+  assert.deepEqual(resolved.inputModalities, ['text']);
+  assert.equal(resolved.context?.contextWindow, 120_000);
+});
+
+test('Auto selects on dispatch and forwards the selected model and session token', async () => {
+  const http = fakeFetch(
+    () =>
+      Response.json({
+        selected_model: {id: 'gpt-6'},
+        session_token: 'router-session',
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+      }),
+    sse(responsesText('routed')),
+  );
+  const prepared = await autoAdapter(http.fetch).prepareCall(
+    'copilot-bridge',
+    'auto',
+  );
+  assert.equal(prepared.model.id, 'auto');
+  assert.equal(http.requests.length, 0);
+  const chunks = await collect(
+    prepared.stream(
+      request('auto', {
+        messages: [user('earlier'), user('latest')],
+        maxTokens: 30_000,
+      }),
+    ),
+  );
+  assert.deepEqual(finishOf(chunks), {kind: 'stop'});
+  const [selector, chat] = http.requests;
+  assert.equal(selector?.url, `${BASE}/auto`);
+  assert.equal(selector?.headers.get('authorization'), 'Bearer tok-1');
+  assert.equal(selector?.headers.get('x-github-api-version'), '2026-08-01');
+  assert.equal(selector?.redirect, 'error');
+  assert.deepEqual(selector?.body, {prompt: 'latest'});
+  assert.equal(chat?.url, `${BASE}/responses`);
+  assert.equal(chat?.body.model, 'gpt-6');
+  assert.equal(chat?.body.max_output_tokens, 8_000);
+  assert.equal(chat?.headers.get('copilot-session-token'), 'router-session');
+});
+
+test('Auto rejects outside-pool models and expired sessions without sending chat', async () => {
+  for (const [id, expires_at] of [
+    ['gpt-6', 1],
+    ['mai-code-2', Math.floor(Date.now() / 1000) + 300],
+  ] as const) {
+    const http = fakeFetch(() =>
+      Response.json({
+        selected_model: {id},
+        session_token: 'private-router-token',
+        expires_at,
+      }),
+    );
+    await assert.rejects(
+      collect(autoAdapter(http.fetch).stream(request('auto'))),
+      /Copilot Auto/,
+    );
+    assert.equal(http.requests.length, 1);
+  }
+});
+test('Auto reselects with a new access token after chat returns 401', async () => {
+  const choose = (session_token: string) => () =>
+    Response.json({
+      selected_model: {id: 'gpt-6'},
+      session_token,
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+    });
+  const http = fakeFetch(
+    choose('first-session'),
+    httpError(401, 'unauthorized'),
+    choose('replacement-session'),
+    sse(responsesText('routed')),
+  );
+  assert.deepEqual(
+    finishOf(await collect(autoAdapter(http.fetch).stream(request('auto')))),
+    {kind: 'stop'},
+  );
+  assert.deepEqual(
+    http.requests.map(({url, headers}) => [
+      new URL(url).pathname,
+      headers.get('authorization'),
+      headers.get('copilot-session-token'),
+    ]),
+    [
+      ['/auto', 'Bearer tok-1', null],
+      ['/responses', 'Bearer tok-1', 'first-session'],
+      ['/auto', 'Bearer tok-2', null],
+      ['/responses', 'Bearer tok-2', 'replacement-session'],
+    ],
+  );
+});
+
+test('account cancellation between Auto selection and dispatch sends no chat', async () => {
+  const account = new AbortController();
+  const http = fakeFetch(() => {
+    account.abort();
+    return Response.json({
+      selected_model: {id: 'gpt-6'},
+      session_token: 'router-session',
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+    });
+  });
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    fetch: http.fetch,
+    tokens: fakeTokens({...token(1), signal: account.signal}).tokens,
+  });
+  await assert.rejects(collect(instance.stream(request('auto'))), {
+    code: 'ABORTED',
+  });
+  assert.equal(http.requests.length, 1);
+});
+
+test('image-only Auto sends an intent flag but does not dispatch to a text-only route', async () => {
+  const http = fakeFetch(() =>
+    Response.json({
+      selected_model: {id: 'kimi-k3'},
+      session_token: 'router-session',
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+    }),
+  );
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    fetch: http.fetch,
+    loadImage: async () =>
+      assert.fail('must not load an image for a text-only route'),
+  });
+  const image = {
+    attachmentId: 'sha256:0123456789abcdef',
+    mediaType: 'image/png',
+    bytes: 5,
+    width: 1,
+    height: 1,
+  };
+  const messages = [
+    {role: 'user', content: [{type: 'image', attachment: image}]},
+  ] as unknown as RequestMessage[];
+  await assert.rejects(collect(instance.stream(request('auto', {messages}))), {
+    code: 'MODEL_UNSUPPORTED',
+  });
+  assert.deepEqual(
+    http.requests.map(({body}) => body),
+    [{prompt: 'Analyze the attached image.', has_image: true}],
+  );
+});
+
 const snapshot: CatalogSnapshot = {
   generation: 1,
   models: projectCatalog(modelsPayload),

@@ -59,13 +59,20 @@ import {
   type AccessToken,
   type AccessTokens,
 } from './access-token.ts';
-import type {
-  CatalogProtocol,
-  LiveCatalog,
-  SupportedCatalogModel,
+import {
+  selectableCatalog,
+  type AutoCatalogModel,
+  type CatalogProtocol,
+  type LiveCatalog,
+  type SupportedCatalogModel,
 } from './live-catalog.ts';
 import {pinnedFirst} from './pinned-models.ts';
-import {COPILOT_EDITOR_HEADERS, COPILOT_USER_AGENT} from './copilot-headers.ts';
+import {
+  COPILOT_AUTO_API_VERSION,
+  COPILOT_EDITOR_HEADERS,
+  COPILOT_USER_AGENT,
+} from './copilot-headers.ts';
+import {selectCopilotAuto} from './copilot-auto.ts';
 
 /** Harness route used to resolve and send bridge model requests. */
 export const BRIDGE_PROVIDER = 'copilot-bridge';
@@ -90,6 +97,8 @@ export interface BridgeAdapterDeps {
   readonly hidden: () => readonly string[];
   /** Stable pinned-first list order only; pinning does not affect visibility or resolution. */
   readonly pinned?: () => readonly string[];
+  /** Verified organization preference for this account, not a local route setting. */
+  readonly managedModel?: () => string | undefined;
   readonly transports?: Partial<Record<CatalogProtocol, BridgeTransport>>;
   /** Passed to pi-ai for every provider request. */
   readonly fetch?: typeof globalThis.fetch;
@@ -161,10 +170,11 @@ const ANTHROPIC_THINKING_POLICY: Readonly<
   'claude-sonnet-5.5': 'always-adaptive',
 };
 
+type SelectableModel = SupportedCatalogModel | AutoCatalogModel;
+
 interface BoundCall {
-  readonly model: SupportedCatalogModel;
+  readonly model: SelectableModel;
   readonly token: AccessToken;
-  readonly transport: BridgeTransport;
 }
 
 function capitalize(value: string) {
@@ -213,10 +223,7 @@ export function supportedEfforts(
   return levels.filter((level) => model.reasoningEfforts.includes(level));
 }
 
-function modelInfo(
-  model: SupportedCatalogModel,
-  vision: boolean,
-): LlmModelInfo {
+function modelInfo(model: SelectableModel, vision: boolean): LlmModelInfo {
   return {
     provider: BRIDGE_PROVIDER,
     id: model.id,
@@ -226,10 +233,10 @@ function modelInfo(
 }
 
 function resolvedInfo(
-  model: SupportedCatalogModel,
+  model: SelectableModel,
   vision: boolean,
 ): LlmResolvedModelInfo {
-  const efforts = supportedEfforts(model);
+  const efforts = model.protocol === undefined ? [] : supportedEfforts(model);
   return {
     ...modelInfo(model, vision),
     ...(model.contextWindow === undefined
@@ -768,11 +775,21 @@ export class BridgeAdapter extends LlmAdapter {
       return [];
     }
     const hidden = new Set(this.deps.hidden());
-    return pinnedFirst(snapshot.models, this.deps.pinned?.() ?? []).flatMap(
-      (model) =>
-        model.supported && !hidden.has(model.id)
-          ? [modelInfo(model, this.deps.loadImage !== undefined)]
-          : [],
+    const managedModel = this.deps.managedModel?.();
+    return pinnedFirst(
+      selectableCatalog(snapshot.models),
+      this.deps.pinned?.() ?? [],
+    ).flatMap<LlmModelInfo>((model) =>
+      model.supported && !hidden.has(model.id)
+        ? [
+            {
+              ...modelInfo(model, this.deps.loadImage !== undefined),
+              ...(model.id === managedModel
+                ? {badge: {text: 'Org default', tone: 'neutral'}}
+                : {}),
+            },
+          ]
+        : [],
     );
   }
 
@@ -812,11 +829,7 @@ export class BridgeAdapter extends LlmAdapter {
         'DISCOVERY_FAILED',
       );
     }
-    const bound: BoundCall = {
-      model: definition,
-      token,
-      transport: this.transports[definition.protocol],
-    };
+    const bound: BoundCall = {model: definition, token};
     return {
       model: resolvedInfo(definition, this.deps.loadImage !== undefined),
       stream: (options) => this.run(options, bound),
@@ -835,7 +848,7 @@ export class BridgeAdapter extends LlmAdapter {
   private async supported(
     id: string,
     signal?: AbortSignal,
-  ): Promise<{model: SupportedCatalogModel; generation: number}> {
+  ): Promise<{model: SelectableModel; generation: number}> {
     if (signal?.aborted) {
       throw aborted();
     }
@@ -852,7 +865,9 @@ export class BridgeAdapter extends LlmAdapter {
         {cause: error},
       );
     }
-    const model = snapshot.models.find((entry) => entry.id === id);
+    const model = selectableCatalog(snapshot.models).find(
+      (entry) => entry.id === id,
+    );
     if (!model?.supported) {
       throw new LlmError(
         `GitHub Copilot Bridge has no model "${id}"`,
@@ -881,6 +896,53 @@ export class BridgeAdapter extends LlmAdapter {
     return level;
   }
 
+  private async selectAuto(
+    options: GenerateOptions,
+    auto: AutoCatalogModel,
+    token: AccessToken,
+  ) {
+    const hasImage = options.messages.some(
+      ({role, content}) =>
+        (role === 'user' || role === 'tool') &&
+        content.some((block) => block.type === 'image' && !block.offloaded),
+    );
+    if (hasImage && (!this.deps.loadImage || !auto.input.includes('image'))) {
+      throw new LlmError(
+        'Image input is not available for Copilot Auto; choose a vision model manually',
+        'UNSUPPORTED_CONTENT',
+      );
+    }
+    const latestUser = options.messages.findLast(
+      (message) => message.role === 'user',
+    );
+    const prompt = latestUser ? textOf(latestUser.content) : '';
+    if (!prompt.trim() && !hasImage) {
+      throw new LlmError(
+        'Copilot Auto needs a user prompt; add text or choose a model manually',
+        'UNSUPPORTED_CONTENT',
+      );
+    }
+    const selected = await selectCopilotAuto(
+      token,
+      prompt.trim() ? prompt : 'Analyze the attached image.',
+      hasImage,
+      options.signal ?? token.signal,
+      this.deps.fetch,
+    );
+    const model = auto.candidates.find(({id}) => id === selected.id);
+    if (!model || (hasImage && !model.input.includes('image'))) {
+      throw new LlmError(
+        'Copilot Auto selected an unavailable or incompatible model; retry or choose a model manually',
+        'MODEL_UNSUPPORTED',
+      );
+    }
+    return {
+      model,
+      sessionToken: selected.sessionToken,
+      expiresAt: selected.expiresAt,
+    };
+  }
+
   private async *run(
     options: GenerateOptions,
     bound: BoundCall,
@@ -900,16 +962,94 @@ export class BridgeAdapter extends LlmAdapter {
         'UNSUPPORTED_OPTION',
       );
     }
-    const reasoning = this.reasoning(options, bound.model);
-    const context = await waitFor(
-      toContext(options, bound.model, this.deps),
-      options.signal,
-    );
+    const auto = bound.model.protocol === undefined ? bound.model : undefined;
+    if (auto && options.reasoningEffort !== undefined) {
+      throw new LlmError(
+        'Copilot Auto does not support a fixed reasoning effort',
+        'UNSUPPORTED_REASONING_EFFORT',
+      );
+    }
     const baseFetch = this.deps.fetch ?? globalThis.fetch;
     let token = bound.token;
+    let lastContext:
+      | {model: SupportedCatalogModel; context: TranscriptContext}
+      | undefined;
+    const refresh = async () => {
+      this.deps.tokens.invalidate(token);
+      try {
+        token = await this.deps.tokens.current(options.signal);
+      } catch (error) {
+        if (options.signal?.aborted) throw aborted();
+        throw tokenError(error);
+      }
+      if (
+        token.accountGeneration !== bound.token.accountGeneration ||
+        (auto && token.baseUrl !== bound.token.baseUrl)
+      ) {
+        throw new LlmError(
+          'Copilot account or API endpoint changed; retry the request',
+          'AUTH',
+        );
+      }
+    };
     for (let attempt = 0; ; attempt++) {
+      let model: SupportedCatalogModel;
+      let routing: {sessionToken: string; expiresAt: number} | undefined;
+      if (bound.model.protocol !== undefined) {
+        model = bound.model;
+      } else {
+        try {
+          const selected = await this.selectAuto(options, bound.model, token);
+          model = selected.model;
+          routing = selected;
+        } catch (error) {
+          if (
+            attempt === 0 &&
+            !options.signal?.aborted &&
+            error instanceof LlmError &&
+            error.code === 'AUTH'
+          ) {
+            await refresh();
+            continue;
+          }
+          throw error;
+        }
+      }
+      const reasoning = this.reasoning(options, model);
+      const context =
+        lastContext?.model === model
+          ? lastContext.context
+          : await waitFor(toContext(options, model, this.deps), options.signal);
+      lastContext = {model, context};
+      if (options.signal?.aborted) throw aborted();
+      if (routing && routing.expiresAt <= Date.now()) {
+        throw new LlmError(
+          'Copilot Auto selection expired; retry or choose a model manually',
+          'INVALID_RESPONSE',
+        );
+      }
+      const requestedMax = options.maxTokens;
+      const autoMax = auto
+        ? Math.min(
+            auto.maxOutputTokens ?? FALLBACK_MAX_TOKENS,
+            model.maxOutputTokens ?? FALLBACK_MAX_TOKENS,
+          )
+        : undefined;
+      const maxTokens =
+        autoMax === undefined
+          ? requestedMax
+          : Math.min(requestedMax ?? autoMax, autoMax);
       let status: number | undefined;
       const fetch: typeof globalThis.fetch = async (input, init) => {
+        if (routing !== undefined) {
+          const url = new URL(input instanceof Request ? input.url : input);
+          if (url.origin !== new URL(token.baseUrl).origin) {
+            throw new LlmError(
+              'Copilot Auto cannot send its session token to another origin',
+              'AUTH',
+            );
+          }
+        }
         const response = await baseFetch(input, {...init, redirect: 'error'});
         status = response.status;
         return response;
@@ -922,8 +1062,8 @@ export class BridgeAdapter extends LlmAdapter {
       let emitted = false;
       let retry = false;
       try {
-        const events = bound.transport(
-          piModel(bound.model, token.baseUrl),
+        const events = this.transports[model.protocol](
+          piModel(model, token.baseUrl),
           context,
           {
             apiKey: token.token,
@@ -931,11 +1071,17 @@ export class BridgeAdapter extends LlmAdapter {
             fetch,
             maxRetries: 0,
             // Attribution goes last so no transport default can override it.
-            headers: {...attributionHeaders()},
+            headers: {
+              ...(routing === undefined
+                ? {}
+                : {
+                    'Copilot-Session-Token': routing.sessionToken,
+                    'X-GitHub-Api-Version': COPILOT_AUTO_API_VERSION,
+                  }),
+              ...attributionHeaders(),
+            },
             ...(reasoning === undefined ? {} : {reasoning}),
-            ...(options.maxTokens === undefined
-              ? {}
-              : {maxTokens: options.maxTokens}),
+            ...(maxTokens === undefined ? {} : {maxTokens}),
             ...(options.temperature === undefined
               ? {}
               : {temperature: options.temperature}),
@@ -984,18 +1130,7 @@ export class BridgeAdapter extends LlmAdapter {
         );
       }
       // 401 before the first chunk: drop this token, re-exchange once and retry once.
-      this.deps.tokens.invalidate(token);
-      try {
-        token = await this.deps.tokens.current(options.signal);
-        if (token.accountGeneration !== bound.token.accountGeneration) {
-          throw new LlmError(
-            'Copilot account changed; retry the request',
-            'AUTH',
-          );
-        }
-      } catch (error) {
-        throw tokenError(error);
-      }
+      await refresh();
     }
   }
 }

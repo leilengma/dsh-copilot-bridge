@@ -63,6 +63,7 @@ export function authRoutes(
   metadata?: () => Promise<ReadonlyMap<string, CopilotMetadata>>,
   usage: () => Promise<CopilotUsage> = async () => ({state: 'unavailable'}),
   vision: () => boolean = () => true,
+  refresh: () => Promise<unknown> = async () => catalog?.refresh(),
 ): ConnectionFetchRoute[] {
   return [
     {
@@ -91,7 +92,7 @@ export function authRoutes(
       requestBody: 'buffered',
       fetch: route(async () => {
         if ((await auth.status()).authenticated) {
-          await catalog?.refresh().catch(() => {});
+          await refresh().catch(() => {});
         }
         return modelCatalog(await auth.status(), catalog, metadata, vision());
       }),

@@ -104,6 +104,8 @@ function host(
     Response.json({access_token: 'fixture-completed-oauth'});
   let discovery: (init?: RequestInit) => Promise<Response> = async () =>
     Response.json(modelsPayload);
+  let managedSettings: (init?: RequestInit) => Promise<Response> = async () =>
+    new Response(null, {status: 404});
   let inference: (init?: RequestInit) => Promise<Response> = async () => {
     throw new Error('unexpected inference');
   };
@@ -139,6 +141,9 @@ function host(
                 : `https://copilot-api.${host}`,
           },
         });
+      }
+      if (url.endsWith('/copilot_internal/managed_settings')) {
+        return managedSettings(init);
       }
       if (url.endsWith('/models')) {
         return discovery(init);
@@ -299,6 +304,9 @@ function host(
     discover(next: typeof discovery) {
       discovery = next;
     },
+    settingsResponse(next: typeof managedSettings) {
+      managedSettings = next;
+    },
     infer(next: typeof inference) {
       inference = next;
     },
@@ -345,6 +353,65 @@ function host(
     },
   };
 }
+
+test('managed defaults badge only an offered item without writing preferences', async (t) => {
+  const h = host(t);
+  h.discover(async () =>
+    Response.json({
+      data: modelsPayload.data.map((m) =>
+        m.id === 'gpt-6' ? {...m, billing: {auto_discount: 0}} : m,
+      ),
+    }),
+  );
+  h.settingsResponse(async () =>
+    Response.json({model: 'auto', permissions: {model: 'gpt-6'}}),
+  );
+  await h.picker();
+  const badges = async () =>
+    (await h.runtime.listModels(BRIDGE_PROVIDER)).flatMap(({id, badge}) =>
+      badge ? [{id, badge}] : [],
+    );
+  assert.deepEqual(await badges(), [
+    {id: 'auto', badge: {text: 'Org default', tone: 'neutral'}},
+  ]);
+  h.editHidden(['auto']);
+  assert.deepEqual(await badges(), []);
+  h.settingsResponse(async () => Response.json({model: 'gpt-6'}));
+  h.setAccount(account('another-oauth'));
+  await h.picker();
+  assert.deepEqual(await badges(), [
+    {id: 'gpt-6', badge: {text: 'Org default', tone: 'neutral'}},
+  ]);
+  h.settingsResponse(async () => new Response(null, {status: 404}));
+  await h.request('models/refresh', {});
+  await h.picker();
+  assert.deepEqual(await badges(), []);
+  assert.deepEqual(h.settingWrites, []);
+  assert.deepEqual(h.credentialWrites, []);
+});
+
+test('a pending managed default never blocks the picker or leaks across accounts', async (t) => {
+  const h = host(t);
+  const pending = deferred<Response>();
+  h.settingsResponse(() => pending.promise);
+  assert.deepEqual(await h.picker(), supported);
+  const old = h.requests.find(({url}) => url.endsWith('/managed_settings'));
+  assert.equal(
+    new Headers(old?.init?.headers).get('authorization'),
+    'Bearer fixture-oauth',
+  );
+  h.settingsResponse(async () => new Response(null, {status: 404}));
+  h.setAccount(account('replacement-oauth'));
+  assert.deepEqual(await h.picker(), supported);
+  assert.equal(old?.init?.signal?.aborted, true);
+  pending.resolve(Response.json({model: 'gpt-6'}));
+  await settle();
+  assert.ok(
+    (await h.runtime.listModels(BRIDGE_PROVIDER)).every(
+      (model) => !model.badge,
+    ),
+  );
+});
 
 test('host registers the bridge on late LLM injection; saved session resolution awaits live discovery without touching native routes', async (t) => {
   const h = host(t, {lateLlm: true, hidden: ['mai-code-2']});

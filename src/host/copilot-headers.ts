@@ -7,3 +7,6 @@ export const COPILOT_EDITOR_HEADERS = {
 
 /** Copilot client identification for bridge HTTP requests. */
 export const COPILOT_USER_AGENT = 'GitHubCopilotChat/0.35.0';
+
+/** CAPI version that advertises the Auto pool and enables POST /auto. */
+export const COPILOT_AUTO_API_VERSION = '2026-08-01';

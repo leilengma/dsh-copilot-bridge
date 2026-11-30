@@ -27,10 +27,15 @@ import {
 import {pollDeviceFlow, startDeviceFlow} from './device-flow.ts';
 import {createCopilotUsage} from './copilot-usage.ts';
 import {createCopilotMetadata} from './copilot-metadata.ts';
+import {readCopilotManagedModel} from './copilot-managed-settings.ts';
 import {authRoutes} from './routes.ts';
 import {readBridgeAccount} from './bridge-credentials.ts';
 import {createAccessTokens} from './access-token.ts';
-import {createLiveCatalog, type LiveCatalog} from './live-catalog.ts';
+import {
+  createLiveCatalog,
+  selectableCatalog,
+  type LiveCatalog,
+} from './live-catalog.ts';
 import {BridgeAdapter, type ImageAttachment} from './bridge-adapter.ts';
 import {normalizeEnterpriseDomain} from './enterprise.ts';
 
@@ -136,6 +141,7 @@ function registerRoutes(
   auth: AuthController,
   catalog: LiveCatalog,
   accessToken: ReturnType<typeof createAccessTokens>['current'],
+  refresh: () => Promise<void>,
 ): void {
   const metadata = createCopilotMetadata({
     credentials: () => ctx.get('credentials'),
@@ -153,6 +159,7 @@ function registerRoutes(
         metadata,
         usage,
         () => ctx.get('attachments') !== undefined,
+        refresh,
       ).map((route) => fetch.register(route));
       return async () => {
         for (const dispose of disposers.reverse()) {
@@ -180,25 +187,54 @@ export function apply(ctx: Context, config: Config): void {
   });
   let disposed = false;
   let epoch = 0;
+  let managedModel: string | undefined;
+  let managedPending: AbortController | undefined;
+  const resetManaged = () => {
+    managedPending?.abort();
+    managedPending = undefined;
+    managedModel = undefined;
+  };
   const reset = () => {
     epoch++;
+    resetManaged();
     tokens.reset();
     catalog.reset();
     notify();
   };
   const discover = async () => {
     const started = epoch;
-    if (!disposed && (await readAccount()) && started === epoch) {
-      await catalog.refresh().catch(() => {});
+    const account = await readAccount();
+    if (!account || disposed || started !== epoch) return;
+
+    // Managed settings are optional and must not delay model discovery.
+    if (!managedPending) {
+      const controller = new AbortController();
+      managedPending = controller;
+      void readCopilotManagedModel(account, {signal: controller.signal}).then(
+        (model) => {
+          if (managedPending !== controller) return;
+          managedPending = undefined;
+          if (model !== managedModel) {
+            managedModel = model;
+            notify();
+          }
+        },
+      );
     }
+    await catalog.refresh().catch(() => {});
   };
   const auth = createAuthController({
     credentials: () => ctx.get('credentials'),
     config: configStore,
-    catalogIds: async () =>
-      catalog
-        .snapshot()
-        ?.models.flatMap((model) => (model.supported ? [model.id] : [])),
+    catalogIds: async () => {
+      const snapshot = catalog.snapshot();
+      return (
+        snapshot &&
+        selectableCatalog(snapshot.models).flatMap((model) =>
+          model.supported ? [model.id] : [],
+        )
+      );
+    },
     onSignedIn: discover,
     onSignedOut: reset,
     startDeviceFlow,
@@ -222,6 +258,7 @@ export function apply(ctx: Context, config: Config): void {
     () => () => {
       disposed = true;
       epoch++;
+      resetManaged();
       tokens.dispose();
       catalog.dispose();
     },
@@ -292,6 +329,7 @@ export function apply(ctx: Context, config: Config): void {
       tokens,
       hidden: () => configStore.readHidden(),
       pinned: () => configStore.readPinned(),
+      managedModel: () => managedModel,
       get loadImage() {
         const attachments = llmCtx.get('attachments');
         if (attachments === undefined) {
@@ -324,5 +362,11 @@ export function apply(ctx: Context, config: Config): void {
     );
   });
 
-  registerRoutes(ctx, auth, catalog, (signal) => tokens.current(signal));
+  registerRoutes(
+    ctx,
+    auth,
+    catalog,
+    (signal) => tokens.current(signal),
+    discover,
+  );
 }

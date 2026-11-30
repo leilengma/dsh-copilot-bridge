@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Auto** in the **GitHub Copilot Bridge** model picker for eligible accounts. GitHub selects the underlying model based on the prompt, while the session stays on Auto.
+- An **Org default** badge for the visible model named in GitHub's managed settings. The badge does not change your Harness default or restrict your choice.
+
 ## 1.0.2
 
 ### Fixed
