@@ -94,9 +94,12 @@ Requires Node 24 or newer.
 
 ```sh
 npm ci
-npm run check        # tsc --noEmit, esbuild bundle to lib/, node --test (type-stripped .ts)
+npm run format       # apply the TypeScript formatter after editing
+npm run check        # formatting, type checking, release build, and tests
 git diff --check
 ```
+
+Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Prettier checks the layout; language conventions such as braced control flow and named function declarations are reviewed separately. Keep Harness loader exports and third-party interface shapes as required by their consumers. Regenerate `lib/` with the build rather than formatting it by hand.
 
 - `src/host/`: device flow, bridge-owned credentials, in-memory access-token lifecycle, live discovery, the dedicated LLM adapter, authenticated `/api/copilot-bridge/*` routes and config writes.
 - `src/client/`: sidebar Account/Models view and installed-plugin shortcut, localized device-code sign-in, bridge ownership/migration guidance, refresh/retry, disabled rows and immediate-save visibility/pin controls.

@@ -1,42 +1,85 @@
-import { API_BASE, type ApiEnvelope, type AuthStatus, type EnterpriseUrlRequest, type HiddenModelsRequest, type PinnedModelsRequest, type ModelCatalog, type CopilotUsage } from '../shared/contract.ts'
+import {
+  API_BASE,
+  type ApiEnvelope,
+  type AuthStatus,
+  type EnterpriseUrlRequest,
+  type HiddenModelsRequest,
+  type PinnedModelsRequest,
+  type ModelCatalog,
+  type CopilotUsage,
+} from '../shared/contract.ts';
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+interface BridgeResponses {
+  '/status': AuthStatus;
+  '/models': ModelCatalog;
+  '/models/refresh': ModelCatalog;
+  '/usage': CopilotUsage;
+  '/login': AuthStatus;
+  '/logout': AuthStatus;
+  '/hidden-models': AuthStatus;
+  '/pinned-models': AuthStatus;
+  '/enterprise-url': AuthStatus;
+}
+
+async function call<Path extends keyof BridgeResponses>(
+  path: Path,
+  init: RequestInit = {},
+): Promise<BridgeResponses[Path]> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { accept: 'application/json', ...init.body === undefined ? {} : { 'content-type': 'application/json' } },
+    headers: {
+      accept: 'application/json',
+      ...(init.body === undefined ? {} : {'content-type': 'application/json'}),
+    },
     cache: 'no-store',
-  })
-  let payload: ApiEnvelope<T>
+  });
+  let payload: ApiEnvelope<BridgeResponses[Path]>;
   try {
-    payload = await response.json() as ApiEnvelope<T>
+    // These paths are served by the bridge host using the shared envelope.
+    payload = (await response.json()) as ApiEnvelope<BridgeResponses[Path]>;
   } catch {
-    throw new Error(`GitHub Copilot request failed (HTTP ${response.status})`)
+    throw new Error(`GitHub Copilot request failed (HTTP ${response.status})`);
   }
-  if (!payload.ok) throw new Error(payload.error)
-  if (!response.ok) throw new Error(`GitHub Copilot request failed (HTTP ${response.status})`)
-  return payload.value
+  if (!payload.ok) {
+    throw new Error(payload.error);
+  }
+  if (!response.ok) {
+    throw new Error(`GitHub Copilot request failed (HTTP ${response.status})`);
+  }
+  return payload.value;
 }
 
 /** Typed client for the Host routes in `src/host/index.ts`. */
 export const api = {
-  status: () => call<AuthStatus>('/status'),
-  models: () => call<ModelCatalog>('/models'),
-  refreshModels: () => call<ModelCatalog>('/models/refresh', { method: 'POST' }),
-  usage: () => call<CopilotUsage>('/usage'),
-  login: () => call<AuthStatus>('/login', { method: 'POST' }),
-  logout: () => call<AuthStatus>('/logout', { method: 'POST' }),
-  setHiddenModels: (hiddenModels: readonly string[]) => {
-    const body: HiddenModelsRequest = { hiddenModels }
-    return call<AuthStatus>('/hidden-models', { method: 'POST', body: JSON.stringify(body) })
+  status: () => call('/status'),
+  models: () => call('/models'),
+  refreshModels: () => call('/models/refresh', {method: 'POST'}),
+  usage: () => call('/usage'),
+  login: () => call('/login', {method: 'POST'}),
+  logout: () => call('/logout', {method: 'POST'}),
+  setHiddenModels(hiddenModels: readonly string[]) {
+    const body: HiddenModelsRequest = {hiddenModels};
+    return call('/hidden-models', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
-  setPinnedModels: (pinnedModels: readonly string[]) => {
-    const body: PinnedModelsRequest = { pinnedModels }
-    return call<AuthStatus>('/pinned-models', { method: 'POST', body: JSON.stringify(body) })
+  setPinnedModels(pinnedModels: readonly string[]) {
+    const body: PinnedModelsRequest = {pinnedModels};
+    return call('/pinned-models', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
-  setEnterpriseUrl: (enterpriseUrl: string) => {
-    const body: EnterpriseUrlRequest = { enterpriseUrl }
-    return call<AuthStatus>('/enterprise-url', { method: 'POST', body: JSON.stringify(body) })
+  setEnterpriseUrl(enterpriseUrl: string) {
+    const body: EnterpriseUrlRequest = {enterpriseUrl};
+    return call('/enterprise-url', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
-}
+};
 
-export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error)
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

@@ -73,7 +73,9 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test tests/*.test.ts",
-    "check": "npm run typecheck && npm run build && npm test",
+    "format": "prettier --write \"{src,tests}/**/*.{ts,tsx}\"",
+    "format:check": "prettier --check \"{src,tests}/**/*.{ts,tsx}\"",
+    "check": "npm run format:check && npm run typecheck && npm run build && npm test",
     "prepack": "npm run check"
   },
   "peerDependencies": {
@@ -121,6 +123,7 @@
     "@types/node": "24.19.2",
     "@types/react": "18.3.31",
     "esbuild": "0.28.2",
+    "prettier": "3.6.2",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "typescript": "5.9.3"

@@ -1,16 +1,19 @@
-import { useSyncExternalStore } from 'react'
-import type { LocaleRuntime } from './harness.ts'
+import {useSyncExternalStore} from 'react';
+import type {LocaleRuntime} from './harness.ts';
 
 /** Locale namespace the dictionaries are registered under. */
-export const LOCALE_NS = 'copilot-bridge'
+export const LOCALE_NS = 'copilot-bridge';
 
 const EN = {
   nav: 'GitHub Copilot',
   title: 'GitHub Copilot',
-  intro: 'Sign in with the GitHub OAuth device flow, on github.com or your GitHub Enterprise host. GitHub Copilot Bridge stores its own OAuth credential, refreshes short-lived Copilot tokens in host memory and discovers your account’s live model catalog.',
+  intro:
+    'Sign in with the GitHub OAuth device flow, on github.com or your GitHub Enterprise host. GitHub Copilot Bridge stores its own OAuth credential, refreshes short-lived Copilot tokens in host memory and discovers your account’s live model catalog.',
   bridgeProviderTitle: 'GitHub Copilot Bridge (copilot-bridge)',
-  bridgeProviderNotice: 'This plugin manages only copilot-bridge. The native github-copilot provider, profiles and credentials are left untouched.',
-  bridgeMigrationNotice: 'After upgrading, sign in again using the device flow; existing tokens are not imported. Sessions using github-copilot/* require your own native provider profile; otherwise select a GitHub Copilot Bridge model.',
+  bridgeProviderNotice:
+    'This plugin manages only copilot-bridge. The native github-copilot provider, profiles and credentials are left untouched.',
+  bridgeMigrationNotice:
+    'After upgrading, sign in again using the device flow; existing tokens are not imported. Sessions using github-copilot/* require your own native provider profile; otherwise select a GitHub Copilot Bridge model.',
   signedIn: 'Signed in',
   pending: 'Waiting for GitHub authorization',
   signedOut: 'Signed out',
@@ -24,7 +27,8 @@ const EN = {
   deviceCode: 'Device code',
   copyCode: 'Copy code',
   copied: 'Copied',
-  pendingHint: 'This page updates automatically after authorization. You never need to paste a token here.',
+  pendingHint:
+    'This page updates automatically after authorization. You never need to paste a token here.',
   signedInAt: 'Signed in at {host}.',
   usageTitle: 'Account usage',
   usageCredits: 'Credits',
@@ -40,13 +44,15 @@ const EN = {
   accountTab: 'Account',
   modelsTab: 'Models',
   openPage: 'Open GitHub Copilot',
-  openPageHint: 'Manage your account and models in the full-page GitHub Copilot view from the left sidebar.',
+  openPageHint:
+    'Manage your account and models in the full-page GitHub Copilot view from the left sidebar.',
   loadingAccount: 'Loading account…',
   searchModels: 'Search models…',
   loadingModels: 'Loading models…',
   refreshModels: 'Refresh',
   modelCatalogError: 'Could not refresh models. Try again.',
-  modelsSignIn: 'Sign in under Plugins → GitHub Copilot → Account to manage model visibility.',
+  modelsSignIn:
+    'Sign in under Plugins → GitHub Copilot → Account to manage model visibility.',
   noAvailableModels: 'No models are available to this account.',
   visibility: 'Visible',
   modelActions: 'Visible / Pin',
@@ -56,12 +62,14 @@ const EN = {
   contextSize: 'Context size',
   capabilities: 'Capabilities',
   modelCost: 'Cost (Credits per 1M tokens)',
-  modelMetadataNote: '— means unavailable metadata, not zero cost. Metadata comes from the live Copilot catalog.',
+  modelMetadataNote:
+    '— means unavailable metadata, not zero cost. Metadata comes from the live Copilot catalog.',
   priceInput: 'In: {amount}',
   priceOutput: 'Out: {amount}',
   priceCacheRead: 'Cache Read: {amount}',
   priceCacheWrite: 'Cache Write: {amount}',
-  defaultPricing: 'Provider-reported default-context prices. No additional promotion discount is applied here.',
+  defaultPricing:
+    'Provider-reported default-context prices. No additional promotion discount is applied here.',
   longContextPricing: 'Long-context prices',
   aboveContextPricing: 'Prices above {context} tokens',
   retiring: 'Retiring',
@@ -81,38 +89,48 @@ const EN = {
   clearModelFilter: 'Clear model filter',
   hideModel: 'Hide {id}',
   noMatchingModels: 'No matching models',
-  hiddenModelsReadOnly: 'This profile cannot save settings from here (no settings service or profile entry). Set hiddenModels and pinnedModels in the profile\'s cordis.patch.yml instead.',
-  hiddenModelsWarning: 'Hidden models are removed from the picker, but remain available to sessions already using them.',
+  hiddenModelsReadOnly:
+    "This profile cannot save settings from here (no settings service or profile entry). Set hiddenModels and pinnedModels in the profile's cordis.patch.yml instead.",
+  hiddenModelsWarning:
+    'Hidden models are removed from the picker, but remain available to sessions already using them.',
   pluginVersion: 'Plugin version:',
   hostTitle: 'GitHub host',
-  hostIntro: 'Sign-in targets {host}. Enter your GitHub Enterprise URL (for example https://<company>.ghe.com/) to sign in there instead. The value is saved in this profile\'s configuration file.',
+  hostIntro:
+    "Sign-in targets {host}. Enter your GitHub Enterprise URL (for example https://<company>.ghe.com/) to sign in there instead. The value is saved in this profile's configuration file.",
   hostLabel: 'GitHub Enterprise URL',
   hostPlaceholder: 'https://<company>.ghe.com/',
   saveHost: 'Save',
   saving: 'Saving…',
   resetHost: 'Use github.com',
   hostSaved: 'Saved. Sign-in now targets {host}.',
-  hostMismatch: 'The stored credential was issued by {signedIn}, but the configured host is {host}. Sign out and sign in again to switch.',
-  hostReadOnly: 'This profile cannot save settings from here (no settings service or profile entry). Set enterpriseUrl in the profile\'s cordis.patch.yml instead.',
+  hostMismatch:
+    'The stored credential was issued by {signedIn}, but the configured host is {host}. Sign out and sign in again to switch.',
+  hostReadOnly:
+    "This profile cannot save settings from here (no settings service or profile entry). Set enterpriseUrl in the profile's cordis.patch.yml instead.",
   openGitHub: 'Open GitHub',
   close: 'Close',
   logoutConfirmTitle: 'Sign out of GitHub Copilot?',
-  logoutConfirmDescription: 'This removes the bridge’s OAuth credential, clears its in-memory tokens and catalog, and resets hidden and pinned models. Enterprise host configuration and native github-copilot profiles and credentials are kept.',
+  logoutConfirmDescription:
+    'This removes the bridge’s OAuth credential, clears its in-memory tokens and catalog, and resets hidden and pinned models. Enterprise host configuration and native github-copilot profiles and credentials are kept.',
   logoutAcknowledge: 'I understand and want to sign out of GitHub Copilot',
   cancel: 'Cancel',
   logoutConfirm: 'Sign out',
-} as const
+} as const;
 
-export type TextKey = keyof typeof EN
-type Dictionary = Readonly<Record<TextKey, string>>
+/** Message keys shared by both supported locales. */
+export type TextKey = keyof typeof EN;
+type Dictionary = Readonly<Record<TextKey, string>>;
 
 const ZH: Dictionary = {
   nav: 'GitHub Copilot',
   title: 'GitHub Copilot',
-  intro: '通过 GitHub OAuth 设备码登录 github.com 或你的 GitHub Enterprise 主机。GitHub Copilot Bridge 保存独立的 OAuth 凭据，在主机内存中刷新短期 Copilot token，并发现当前账号的实时模型列表。',
+  intro:
+    '通过 GitHub OAuth 设备码登录 github.com 或你的 GitHub Enterprise 主机。GitHub Copilot Bridge 保存独立的 OAuth 凭据，在主机内存中刷新短期 Copilot token，并发现当前账号的实时模型列表。',
   bridgeProviderTitle: 'GitHub Copilot Bridge（copilot-bridge）',
-  bridgeProviderNotice: '此插件仅管理 copilot-bridge，不会修改原生 github-copilot 提供方、配置档或凭据。',
-  bridgeMigrationNotice: '升级后请通过设备码流程重新登录；不会导入现有 token。使用 github-copilot/* 的会话需要你自己的原生提供方配置档，否则请选择 GitHub Copilot Bridge 模型。',
+  bridgeProviderNotice:
+    '此插件仅管理 copilot-bridge，不会修改原生 github-copilot 提供方、配置档或凭据。',
+  bridgeMigrationNotice:
+    '升级后请通过设备码流程重新登录；不会导入现有 token。使用 github-copilot/* 的会话需要你自己的原生提供方配置档，否则请选择 GitHub Copilot Bridge 模型。',
   signedIn: '已登录',
   pending: '等待 GitHub 授权',
   signedOut: '未登录',
@@ -148,7 +166,8 @@ const ZH: Dictionary = {
   loadingModels: '正在加载模型…',
   refreshModels: '刷新',
   modelCatalogError: '无法刷新模型，请重试。',
-  modelsSignIn: '请先在 插件 → GitHub Copilot → 账号 中登录，再管理模型可见性。',
+  modelsSignIn:
+    '请先在 插件 → GitHub Copilot → 账号 中登录，再管理模型可见性。',
   noAvailableModels: '此账号没有可用模型。',
   visibility: '可见',
   modelActions: '可见 / 置顶',
@@ -158,7 +177,8 @@ const ZH: Dictionary = {
   contextSize: '上下文大小',
   capabilities: '能力',
   modelCost: '费用（积分 / 百万 token）',
-  modelMetadataNote: '— 表示元数据不可用，不代表免费。元数据来自 Copilot 实时模型列表。',
+  modelMetadataNote:
+    '— 表示元数据不可用，不代表免费。元数据来自 Copilot 实时模型列表。',
   priceInput: '输入：{amount}',
   priceOutput: '输出：{amount}',
   priceCacheRead: '缓存读取：{amount}',
@@ -183,48 +203,69 @@ const ZH: Dictionary = {
   clearModelFilter: '清除模型筛选',
   hideModel: '隐藏 {id}',
   noMatchingModels: '没有匹配的模型',
-  hiddenModelsReadOnly: '此配置档无法在这里保存设置（缺少设置服务或配置条目）。请在配置档的 cordis.patch.yml 中设置 hiddenModels 和 pinnedModels。',
-  hiddenModelsWarning: '隐藏的模型不会出现在选择器中，但已使用它们的会话仍可继续使用。',
+  hiddenModelsReadOnly:
+    '此配置档无法在这里保存设置（缺少设置服务或配置条目）。请在配置档的 cordis.patch.yml 中设置 hiddenModels 和 pinnedModels。',
+  hiddenModelsWarning:
+    '隐藏的模型不会出现在选择器中，但已使用它们的会话仍可继续使用。',
   pluginVersion: '插件版本：',
   hostTitle: 'GitHub 主机',
-  hostIntro: '当前登录目标为 {host}。输入你的 GitHub Enterprise 地址（例如 https://<company>.ghe.com/）即可改为在该主机登录。该值保存在此配置档的配置文件中。',
+  hostIntro:
+    '当前登录目标为 {host}。输入你的 GitHub Enterprise 地址（例如 https://<company>.ghe.com/）即可改为在该主机登录。该值保存在此配置档的配置文件中。',
   hostLabel: 'GitHub Enterprise 地址',
   hostPlaceholder: 'https://<company>.ghe.com/',
   saveHost: '保存',
   saving: '正在保存…',
   resetHost: '使用 github.com',
   hostSaved: '已保存。登录目标现为 {host}。',
-  hostMismatch: '已保存的凭据来自 {signedIn}，但当前配置的主机是 {host}。请退出并重新登录以切换。',
-  hostReadOnly: '此配置档无法在这里保存设置（缺少设置服务或配置条目）。请在配置档的 cordis.patch.yml 中设置 enterpriseUrl。',
+  hostMismatch:
+    '已保存的凭据来自 {signedIn}，但当前配置的主机是 {host}。请退出并重新登录以切换。',
+  hostReadOnly:
+    '此配置档无法在这里保存设置（缺少设置服务或配置条目）。请在配置档的 cordis.patch.yml 中设置 enterpriseUrl。',
   openGitHub: '打开 GitHub',
   close: '关闭',
   logoutConfirmTitle: '确认退出 GitHub Copilot？',
-  logoutConfirmDescription: '退出后将删除 Bridge 的 OAuth 凭据、清空内存中的 token 和模型列表，并重置隐藏和置顶模型。Enterprise 主机配置以及原生 github-copilot 配置档和凭据均会保留。',
+  logoutConfirmDescription:
+    '退出后将删除 Bridge 的 OAuth 凭据、清空内存中的 token 和模型列表，并重置隐藏和置顶模型。Enterprise 主机配置以及原生 github-copilot 配置档和凭据均会保留。',
   logoutAcknowledge: '我确认要退出 GitHub Copilot',
   cancel: '取消',
   logoutConfirm: '退出登录',
-}
+};
 
-export const DICTIONARIES: Readonly<Record<'en' | 'zh', Dictionary>> = { en: EN, zh: ZH }
+/** Built-in translations registered with the Harness locale service. */
+export const DICTIONARIES: Readonly<Record<'en' | 'zh', Dictionary>> = {
+  en: EN,
+  zh: ZH,
+};
 
-let runtime: LocaleRuntime | undefined
+let runtime: LocaleRuntime | undefined;
 
 /** Bind the Harness locale runtime; called once from `apply`. */
 export function bindLocale(locale: LocaleRuntime): void {
-  runtime = locale
+  runtime = locale;
 }
 
 /** Localized text with `{name}` placeholders filled; unknown locales fall back to English. */
-export function text(key: TextKey, params?: Readonly<Record<string, string | number>>): string {
-  const template = (runtime?.getSnapshot().active === 'zh' ? ZH : EN)[key]
-  if (params === undefined) return template
-  return template.replace(/\{([^}]+)\}/g, (match, name: string) => name in params ? String(params[name]) : match)
+export function text(
+  key: TextKey,
+  params?: Readonly<Record<string, string | number>>,
+): string {
+  const template = (runtime?.getSnapshot().active === 'zh' ? ZH : EN)[key];
+  if (params === undefined) {
+    return template;
+  }
+  return template.replace(/\{([^}]+)\}/g, (match, name: string) =>
+    name in params ? String(params[name]) : match,
+  );
 }
 
-const subscribe = (listener: () => void) => runtime?.subscribe(listener) ?? (() => {})
-const revision = () => runtime?.getSnapshot().revision ?? 0
+function subscribe(listener: () => void) {
+  return runtime?.subscribe(listener) ?? (() => {});
+}
+function revision() {
+  return runtime?.getSnapshot().revision ?? 0;
+}
 
 /** Re-render the calling component when the active locale changes. */
 export function useLocaleRevision(): void {
-  useSyncExternalStore(subscribe, revision, () => 0)
+  useSyncExternalStore(subscribe, revision, () => 0);
 }
