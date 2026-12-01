@@ -11,7 +11,11 @@ import type {
   CatalogState as ModelCatalogState,
 } from '../shared/contract.ts';
 import {githubFetch} from './transport.ts';
-import {COPILOT_EDITOR_HEADERS, COPILOT_USER_AGENT} from './copilot-headers.ts';
+import {
+  COPILOT_AUTO_API_VERSION,
+  COPILOT_EDITOR_HEADERS,
+  COPILOT_USER_AGENT,
+} from './copilot-headers.ts';
 import {asJsonObject} from './json-object.ts';
 
 /** Transport protocol selected from the provider descriptor. */
@@ -36,6 +40,52 @@ export interface SupportedCatalogModel extends CatalogModelBase {
   readonly supported: true;
   readonly protocol: CatalogProtocol;
   readonly disabledReason?: never;
+  readonly autoCandidate?: true;
+}
+
+/** Virtual route; only a selector decision can bind its transport. */
+export interface AutoCatalogModel extends CatalogModelBase {
+  readonly supported: true;
+  readonly protocol?: never;
+  readonly disabledReason?: never;
+  readonly candidates: readonly SupportedCatalogModel[];
+}
+
+export const AUTO_MODEL_ID = 'auto';
+
+/** Offer a virtual route only when this account advertises a usable Auto pool. */
+export function selectableCatalog(
+  models: readonly CatalogModel[],
+): readonly (CatalogModel | AutoCatalogModel)[] {
+  const candidates = models.filter(
+    (model): model is SupportedCatalogModel =>
+      model.supported && model.autoCandidate === true,
+  );
+  if (!candidates.length) return models;
+
+  const min = (key: 'contextWindow' | 'maxOutputTokens') => {
+    const values = candidates.flatMap((model) => model[key] ?? []);
+    return values.length === candidates.length
+      ? Math.min(...values)
+      : undefined;
+  };
+  const contextWindow = min('contextWindow');
+  const maxOutputTokens = min('maxOutputTokens');
+  return [
+    {
+      id: AUTO_MODEL_ID,
+      name: 'Auto',
+      supported: true,
+      input: candidates.some((model) => model.input.includes('image'))
+        ? ['text', 'image']
+        : ['text'],
+      reasoningEfforts: [],
+      candidates,
+      ...(contextWindow === undefined ? {} : {contextWindow}),
+      ...(maxOutputTokens === undefined ? {} : {maxOutputTokens}),
+    },
+    ...models,
+  ];
 }
 
 /** A management-only entry that cannot be selected. */
@@ -83,6 +133,7 @@ function projectModel(value: unknown): CatalogModel | undefined {
   if (
     row === undefined ||
     id === undefined ||
+    id === AUTO_MODEL_ID ||
     capabilities?.type !== 'chat' ||
     endpoints.length === 0
   ) {
@@ -111,7 +162,17 @@ function projectModel(value: unknown): CatalogModel | undefined {
   if (row.model_picker_enabled === false) {
     return {...base, supported: false, disabledReason: 'not-offered', protocol};
   }
-  return {...base, supported: true, protocol};
+  const autoDiscount = asJsonObject(row.billing)?.auto_discount;
+  return {
+    ...base,
+    supported: true,
+    protocol,
+    ...(typeof autoDiscount === 'number' &&
+    Number.isFinite(autoDiscount) &&
+    autoDiscount >= 0
+      ? {autoCandidate: true}
+      : {}),
+  };
 }
 
 /** Only locally constructed catalog diagnostics are safe to publish. */
@@ -171,7 +232,7 @@ const COPILOT_HEADERS = {
   Accept: 'application/json',
   'user-agent': COPILOT_USER_AGENT,
   ...COPILOT_EDITOR_HEADERS,
-  'X-GitHub-Api-Version': '2026-06-01',
+  'X-GitHub-Api-Version': COPILOT_AUTO_API_VERSION,
 } as const;
 
 function cancelled() {

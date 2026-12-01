@@ -42,6 +42,12 @@ Missing metadata is shown as **—**, never guessed or treated as zero. Metadata
 
 Signing out deletes only the bridge credential, drops its in-memory access tokens and catalog, and unsets `hiddenModels` and `pinnedModels`. The bridge picker empties immediately; Enterprise host configuration is retained. The native `github-copilot` provider and other providers are unaffected. To switch GitHub hosts, sign out, save the new **GitHub host**, then sign in again.
 
+### Copilot Auto
+
+When your signed-in Copilot account advertises a supported Auto model pool, **Auto** appears under **GitHub Copilot Bridge** in the model picker. You can pin or hide it like other bridge models. The bridge sends the latest user prompt and an image-present flag when applicable to GitHub's selector, then sends the conversation to the model GitHub chose. The session remains on **Auto**. Selection runs for each inference request, including requests after a tool call, so the underlying model can change. If routing fails or GitHub selects an incompatible model, retry or choose a concrete model; the bridge does not silently substitute one.
+
+If GitHub reports an organization-managed default and that model is visible in the picker, it gets an **Org default** badge. This is informational: the bridge does not change your Harness default, switch an existing conversation, or lock the choice. Auto uses the provider's default tier without displaying an unverified tier or discount.
+
 ### Thinking compatibility
 
 Reasoning choices come only from the live model's advertised `reasoning_effort` values that pi-ai understands; an unsupported choice is rejected before inference HTTP. Endpoint selection still comes only from `supported_endpoints`, never the model name.

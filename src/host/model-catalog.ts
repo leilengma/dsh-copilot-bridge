@@ -1,5 +1,5 @@
 import type {CopilotMetadata} from './copilot-metadata.ts';
-import type {LiveCatalog} from './live-catalog.ts';
+import {selectableCatalog, type LiveCatalog} from './live-catalog.ts';
 import type {
   AuthStatus,
   CopilotModel,
@@ -21,7 +21,7 @@ export async function modelCatalog(
       : undefined;
   const models: CopilotModel[] =
     status.authenticated && snapshot === catalog?.snapshot()
-      ? (snapshot?.models ?? []).map((model) => ({
+      ? selectableCatalog(snapshot?.models ?? []).map((model) => ({
           ...display?.get(model.id),
           id: model.id,
           name: model.name,

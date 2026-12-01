@@ -229,6 +229,7 @@ test('discovery requests <baseUrl>/models with Copilot auth and publishes a read
   assert.equal(headers.get('authorization'), `Bearer ${SECRET}`);
   assert.equal(headers.get('copilot-integration-id'), 'vscode-chat');
   assert.ok(headers.get('editor-version'));
+  assert.equal(headers.get('x-github-api-version'), '2026-08-01');
   assert.equal(calls[0]?.init?.redirect, 'error');
   assert.ok(calls[0]?.init?.signal);
   assert.equal(snapshot.generation, 7);
