@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {test, beforeEach, type TestContext} from 'node:test';
+import {mockHttp} from './helpers/http.ts';
 import {
   attributionHeaders,
   ReasoningEffortId,
@@ -10,22 +11,21 @@ import type {
   RequestMessage,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm';
-import type {AssistantMessageEvent} from '@earendil-works/pi-ai';
-import {
-  BridgeAdapter,
-  type BridgeAdapterDeps,
-  type BridgeTransport,
-} from '../src/host/bridge-adapter.ts';
-import type {AccessToken} from '../src/host/access-token.ts';
+import {BridgeAdapter} from '../src/host/harness/llmAdapter/bridge-adapter.ts';
+import type {AccessToken} from '../src/host/auth/access-token.ts';
 import {
   projectCatalog,
   type CatalogSnapshot,
-} from '../src/host/live-catalog.ts';
+} from '../src/host/copilot/live-catalog.ts';
 import {
   anthropicThinkingPayload,
   modelsPayload,
   opus55Payload,
 } from './fixtures/copilot-models.ts';
+
+beforeEach((t) => {
+  if ('mock' in t) mockHttp(t, {});
+});
 
 const BASE = 'https://api.enterprise.githubcopilot.com';
 const autoSnapshot: CatalogSnapshot = {
@@ -52,14 +52,8 @@ const autoSnapshot: CatalogSnapshot = {
   }),
 };
 
-function autoAdapter(
-  fetch?: typeof globalThis.fetch,
-  hidden: readonly string[] = [],
-) {
-  return adapter(
-    {catalog: {ready: async () => autoSnapshot}, ...(fetch ? {fetch} : {})},
-    hidden,
-  ).instance;
+function autoAdapter(hidden: readonly string[] = []) {
+  return adapter({catalog: {ready: async () => autoSnapshot}}, hidden).instance;
 }
 
 test('Auto is offered only for a marked pool and can be hidden independently', async () => {
@@ -68,7 +62,7 @@ test('Auto is offered only for a marked pool and can be hidden independently', a
     'auto',
   );
   assert.equal(
-    (await autoAdapter(undefined, ['auto']).listModels('copilot-bridge')).some(
+    (await autoAdapter(['auto']).listModels('copilot-bridge')).some(
       ({id}) => id === 'auto',
     ),
     false,
@@ -85,8 +79,9 @@ test('Auto is offered only for a marked pool and can be hidden independently', a
   assert.equal(resolved.context?.contextWindow, 120_000);
 });
 
-test('Auto selects on dispatch and forwards the selected model and session token', async () => {
+test('Auto selects on dispatch and forwards the selected model and session token', async (t) => {
   const http = fakeFetch(
+    t,
     () =>
       Response.json({
         selected_model: {id: 'gpt-6'},
@@ -95,10 +90,7 @@ test('Auto selects on dispatch and forwards the selected model and session token
       }),
     sse(responsesText('routed')),
   );
-  const prepared = await autoAdapter(http.fetch).prepareCall(
-    'copilot-bridge',
-    'auto',
-  );
+  const prepared = await autoAdapter().prepareCall('copilot-bridge', 'auto');
   assert.equal(prepared.model.id, 'auto');
   assert.equal(http.requests.length, 0);
   const chunks = await collect(
@@ -122,12 +114,12 @@ test('Auto selects on dispatch and forwards the selected model and session token
   assert.equal(chat?.headers.get('copilot-session-token'), 'router-session');
 });
 
-test('Auto rejects outside-pool models and expired sessions without sending chat', async () => {
+test('Auto rejects outside-pool models and expired sessions without sending chat', async (t) => {
   for (const [id, expires_at] of [
     ['gpt-6', 1],
     ['mai-code-2', Math.floor(Date.now() / 1000) + 300],
   ] as const) {
-    const http = fakeFetch(() =>
+    const http = fakeFetch(t, () =>
       Response.json({
         selected_model: {id},
         session_token: 'private-router-token',
@@ -135,13 +127,13 @@ test('Auto rejects outside-pool models and expired sessions without sending chat
       }),
     );
     await assert.rejects(
-      collect(autoAdapter(http.fetch).stream(request('auto'))),
+      collect(autoAdapter().stream(request('auto'))),
       /Copilot Auto/,
     );
     assert.equal(http.requests.length, 1);
   }
 });
-test('Auto reselects with a new access token after chat returns 401', async () => {
+test('Auto reselects with a new access token after chat returns 401', async (t) => {
   const choose = (session_token: string) => () =>
     Response.json({
       selected_model: {id: 'gpt-6'},
@@ -149,13 +141,14 @@ test('Auto reselects with a new access token after chat returns 401', async () =
       expires_at: Math.floor(Date.now() / 1000) + 300,
     });
   const http = fakeFetch(
+    t,
     choose('first-session'),
     httpError(401, 'unauthorized'),
     choose('replacement-session'),
     sse(responsesText('routed')),
   );
   assert.deepEqual(
-    finishOf(await collect(autoAdapter(http.fetch).stream(request('auto')))),
+    finishOf(await collect(autoAdapter().stream(request('auto')))),
     {kind: 'stop'},
   );
   assert.deepEqual(
@@ -173,9 +166,9 @@ test('Auto reselects with a new access token after chat returns 401', async () =
   );
 });
 
-test('account cancellation between Auto selection and dispatch sends no chat', async () => {
+test('account cancellation between Auto selection and dispatch sends no chat', async (t) => {
   const account = new AbortController();
-  const http = fakeFetch(() => {
+  const http = fakeFetch(t, () => {
     account.abort();
     return Response.json({
       selected_model: {id: 'gpt-6'},
@@ -185,7 +178,6 @@ test('account cancellation between Auto selection and dispatch sends no chat', a
   });
   const {instance} = adapter({
     catalog: {ready: async () => autoSnapshot},
-    fetch: http.fetch,
     tokens: fakeTokens({...token(1), signal: account.signal}).tokens,
   });
   await assert.rejects(collect(instance.stream(request('auto'))), {
@@ -194,8 +186,8 @@ test('account cancellation between Auto selection and dispatch sends no chat', a
   assert.equal(http.requests.length, 1);
 });
 
-test('image-only Auto sends an intent flag but does not dispatch to a text-only route', async () => {
-  const http = fakeFetch(() =>
+test('image-only Auto sends an intent flag but does not dispatch to a text-only route', async (t) => {
+  const http = fakeFetch(t, () =>
     Response.json({
       selected_model: {id: 'kimi-k3'},
       session_token: 'router-session',
@@ -204,7 +196,6 @@ test('image-only Auto sends an intent flag but does not dispatch to a text-only 
   );
   const {instance} = adapter({
     catalog: {ready: async () => autoSnapshot},
-    fetch: http.fetch,
     loadImage: async () =>
       assert.fail('must not load an image for a text-only route'),
   });
@@ -255,8 +246,10 @@ interface Request {
 
 /** Fake HTTP endpoint: records requests and answers from a queue of response factories. */
 function fakeFetch(
+  t: TestContext,
   ...responses: Array<(init: RequestInit | undefined) => Response>
 ) {
+  let unexpected = 0;
   const requests: Request[] = [];
   const fetch = (async (
     input: string | URL | globalThis.Request,
@@ -276,11 +269,14 @@ function fakeFetch(
     });
     const next = responses.shift();
     if (!next) {
+      unexpected++;
       throw new Error('unexpected request');
     }
     return next(init);
   }) as typeof globalThis.fetch;
-  return {fetch, requests};
+  t.mock.method(globalThis, 'fetch', fetch);
+  t.after(() => assert.equal(unexpected, 0));
+  return {requests};
 }
 
 const encoder = new TextEncoder();
@@ -528,18 +524,18 @@ function fakeTokens(initial: AccessToken) {
 }
 
 function adapter(
-  overrides: Partial<BridgeAdapterDeps> = {},
+  overrides: NonNullable<ConstructorParameters<typeof BridgeAdapter>[2]> & {
+    catalog?: ConstructorParameters<typeof BridgeAdapter>[0];
+    tokens?: ConstructorParameters<typeof BridgeAdapter>[1];
+  } = {},
   hidden: readonly string[] = [],
 ) {
   const tokens = fakeTokens(token(1));
-  const http = fakeFetch();
-  const instance = new BridgeAdapter({
-    catalog: {ready: async () => snapshot},
-    tokens: tokens.tokens,
-    hidden: () => hidden,
-    fetch: http.fetch,
-    ...overrides,
-  });
+  const instance = new BridgeAdapter(
+    overrides.catalog ?? {ready: async () => snapshot},
+    overrides.tokens ?? tokens.tokens,
+    {hidden: () => hidden, ...overrides},
+  );
   return {instance, tokens};
 }
 
@@ -737,9 +733,9 @@ test('input modalities: image only for vision models with an image loader, never
 });
 
 // --- wire requests ---------------------------------------------------------------
-test('mai-code-2 streams over the Responses endpoint with Copilot auth, attribution and exact model ID', async () => {
-  const http = fakeFetch(sse(responsesText('Hi!')));
-  const {instance} = adapter({fetch: http.fetch});
+test('mai-code-2 streams over the Responses endpoint with Copilot auth, attribution and exact model ID', async (t) => {
+  const http = fakeFetch(t, sse(responsesText('Hi!')));
+  const {instance} = adapter();
   const chunks = await collect(instance.stream(request('mai-code-2')));
   const [sent] = http.requests;
   assert.equal(sent?.url, `${BASE}/responses`);
@@ -775,8 +771,8 @@ test('mai-code-2 streams over the Responses endpoint with Copilot auth, attribut
   assert.deepEqual(finishOf(chunks), {kind: 'stop'});
 });
 
-test('Opus 5.5 without an effort uses adaptive thinking and the server default effort', async () => {
-  const http = fakeFetch((init) => {
+test('Opus 5.5 without an effort uses adaptive thinking and the server default effort', async (t) => {
+  const http = fakeFetch(t, (init) => {
     const body = JSON.parse(String(init?.body));
     return body.thinking?.type === 'adaptive'
       ? sse(anthropicText('ok'))()
@@ -786,7 +782,6 @@ test('Opus 5.5 without an effort uses adaptive thinking and the server default e
         )();
   });
   const {instance} = adapter({
-    fetch: http.fetch,
     catalog: {
       ready: async () => ({
         generation: 1,
@@ -810,9 +805,9 @@ test('Opus 5.5 without an effort uses adaptive thinking and the server default e
   assert.deepEqual(finishOf(chunks), {kind: 'stop'});
 });
 
-test('Sonnet 5 streams over Anthropic Messages with Bearer auth and adaptive effort', async () => {
-  const http = fakeFetch(sse(anthropicText('Done', 'pondering')));
-  const {instance} = adapter({fetch: http.fetch});
+test('Sonnet 5 streams over Anthropic Messages with Bearer auth and adaptive effort', async (t) => {
+  const http = fakeFetch(t, sse(anthropicText('Done', 'pondering')));
+  const {instance} = adapter();
   const chunks = await collect(
     instance.stream(
       request('claude-sonnet-5', {
@@ -848,7 +843,7 @@ test('Sonnet 5 streams over Anthropic Messages with Bearer auth and adaptive eff
   assert.deepEqual(finishOf(chunks), {kind: 'stop'});
 });
 
-test('known Copilot adaptive models serialize allowed advertised efforts but reject advertised minimal before HTTP', async () => {
+test('known Copilot adaptive models serialize allowed advertised efforts but reject advertised minimal before HTTP', async (t) => {
   const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
   const models = projectCatalog({
     data: anthropicThinkingPayload.data
@@ -863,11 +858,11 @@ test('known Copilot adaptive models serialize allowed advertised efforts but rej
   });
   for (const model of models) {
     const http = fakeFetch(
+      t,
       ...efforts.map(() => sse(anthropicText('ok'))),
       sse(anthropicText('minimal must not reach HTTP')),
     );
     const {instance} = adapter({
-      fetch: http.fetch,
       catalog: {ready: async () => ({generation: 1, models: [model]})},
     });
     const prepared = await instance.prepareCall('copilot-bridge', model.id);
@@ -911,7 +906,7 @@ test('known Copilot adaptive models serialize allowed advertised efforts but rej
   }
 });
 
-test('always-adaptive models keep the upstream default with supported, minimal-only or no advertised efforts', async () => {
+test('always-adaptive models keep the upstream default with supported, minimal-only or no advertised efforts', async (t) => {
   for (const id of [
     'claude-opus-5.5',
     'claude-sonnet-5.5',
@@ -933,9 +928,8 @@ test('always-adaptive models keep the upstream default with supported, minimal-o
           },
         ],
       });
-      const http = fakeFetch(sse(anthropicText('ok')));
+      const http = fakeFetch(t, sse(anthropicText('ok')));
       const {instance} = adapter({
-        fetch: http.fetch,
         catalog: {ready: async () => ({generation: 1, models})},
       });
       const prepared = await instance.prepareCall('copilot-bridge', id);
@@ -991,7 +985,7 @@ test('always-adaptive models keep the upstream default with supported, minimal-o
   }
 });
 
-test('genuine legacy Haiku retains minimal budget thinking and no-effort off behavior', async () => {
+test('genuine legacy Haiku retains minimal budget thinking and no-effort off behavior', async (t) => {
   const source = anthropicThinkingPayload.data.find(
     (model) => model.id === 'claude-haiku-4.5',
   )!;
@@ -1007,12 +1001,12 @@ test('genuine legacy Haiku retains minimal budget thinking and no-effort off beh
     ],
   });
   const http = fakeFetch(
+    t,
     sse(anthropicText('ok')),
     sse(anthropicText('ok')),
     sse(anthropicText('ok')),
   );
   const {instance} = adapter({
-    fetch: http.fetch,
     catalog: {ready: async () => ({generation: 1, models})},
   });
   const resolved = await instance.resolveModel(
@@ -1053,7 +1047,7 @@ test('genuine legacy Haiku retains minimal budget thinking and no-effort off beh
   assert.equal(http.requests[2]?.body.output_config, undefined);
 });
 
-test('adaptive compatibility never selects a protocol by model name or applies to unknown Messages models', async () => {
+test('adaptive compatibility never selects a protocol by model name or applies to unknown Messages models', async (t) => {
   const source = opus55Payload.data[0]!;
   const models = projectCatalog({
     data: [
@@ -1068,9 +1062,8 @@ test('adaptive compatibility never selects a protocol by model name or applies t
       {...source, id: 'claude-future', supported_endpoints: ['/v1/messages']},
     ],
   });
-  const http = fakeFetch(sse(responsesText('ok')), sse(anthropicText('ok')));
+  const http = fakeFetch(t, sse(responsesText('ok')), sse(anthropicText('ok')));
   const {instance} = adapter({
-    fetch: http.fetch,
     catalog: {ready: async () => ({generation: 1, models})},
   });
   const resolved = await instance.resolveModel(
@@ -1105,12 +1098,16 @@ test('adaptive compatibility never selects a protocol by model name or applies t
   );
 });
 
-test('adaptive default requests retain abort, 401 refresh and injected transport seams', async () => {
+test('adaptive default requests retain abort and 401 refresh', async (t) => {
   const catalog = {
     ready: async () => ({generation: 1, models: projectCatalog(opus55Payload)}),
   };
-  const http = fakeFetch(httpError(401, 'expired'), sse(anthropicText('ok')));
-  const {instance, tokens} = adapter({fetch: http.fetch, catalog});
+  const http = fakeFetch(
+    t,
+    httpError(401, 'expired'),
+    sse(anthropicText('ok')),
+  );
+  const {instance, tokens} = adapter({catalog});
   const prepared = await instance.prepareCall(
     'copilot-bridge',
     'claude-opus-5.5',
@@ -1129,7 +1126,7 @@ test('adaptive default requests retain abort, 401 refresh and injected transport
   );
 
   const controller = new AbortController();
-  const pending = fakeFetch((init) => {
+  fakeFetch(t, (init) => {
     const body = new ReadableStream<Uint8Array>({
       start(stream) {
         stream.enqueue(
@@ -1142,7 +1139,7 @@ test('adaptive default requests retain abort, 401 refresh and injected transport
     });
     return new Response(body, {headers: {'content-type': 'text/event-stream'}});
   });
-  const aborting = adapter({catalog, fetch: pending.fetch}).instance;
+  const aborting = adapter({catalog}).instance;
   const received: StreamChunk[] = [];
   for await (const chunk of aborting.stream(
     request('claude-opus-5.5', {signal: controller.signal}),
@@ -1153,25 +1150,11 @@ test('adaptive default requests retain abort, 401 refresh and injected transport
     }
   }
   assert.equal(finishOf(received).kind, 'aborted');
-
-  let injected = false;
-  const custom: BridgeTransport = async function* (model) {
-    injected = model.id === 'claude-opus-5.5';
-    throw new Error('injected transport');
-  };
-  const overriding = adapter({
-    catalog,
-    transports: {'anthropic-messages': custom},
-  }).instance;
-  await assert.rejects(collect(overriding.stream(request('claude-opus-5.5'))), {
-    code: 'PI_AI_ERROR',
-  });
-  assert.ok(injected);
 });
 
-test('Sonnet 5 without an effort retains supported disabled thinking', async () => {
-  const http = fakeFetch(sse(anthropicText('ok')));
-  const {instance} = adapter({fetch: http.fetch});
+test('Sonnet 5 without an effort retains supported disabled thinking', async (t) => {
+  const http = fakeFetch(t, sse(anthropicText('ok')));
+  const {instance} = adapter();
   await collect(instance.stream(request('claude-sonnet-5')));
   assert.notEqual(
     (http.requests[0]?.body.thinking as {type?: string} | undefined)?.type,
@@ -1179,9 +1162,9 @@ test('Sonnet 5 without an effort retains supported disabled thinking', async () 
   );
 });
 
-test('Gemini streams over Chat Completions', async () => {
-  const http = fakeFetch(sse(completionsText('gemini-3-pro', 'hey'), true));
-  const {instance} = adapter({fetch: http.fetch});
+test('Gemini streams over Chat Completions', async (t) => {
+  const http = fakeFetch(t, sse(completionsText('gemini-3-pro', 'hey'), true));
+  const {instance} = adapter();
   const chunks = await collect(instance.stream(request('gemini-3-pro')));
   const [sent] = http.requests;
   assert.equal(sent?.url, `${BASE}/chat/completions`);
@@ -1196,9 +1179,9 @@ test('Gemini streams over Chat Completions', async () => {
   assert.deepEqual(finishOf(chunks), {kind: 'stop'});
 });
 
-test('an advertised effort is sent; an unadvertised effort is rejected', async () => {
-  const http = fakeFetch(sse(responsesText('k')));
-  const {instance} = adapter({fetch: http.fetch});
+test('an advertised effort is sent; an unadvertised effort is rejected', async (t) => {
+  const http = fakeFetch(t, sse(responsesText('k')));
+  const {instance} = adapter();
   await collect(
     instance.stream(
       request('gpt-6', {reasoningEffort: ReasoningEffortId('xhigh')}),
@@ -1226,9 +1209,9 @@ test('an advertised effort is sent; an unadvertised effort is rejected', async (
   );
 });
 
-test('fragmented and parallel tool calls map to interleaved tool-call chunks', async () => {
-  const http = fakeFetch(sse(responsesTools));
-  const {instance} = adapter({fetch: http.fetch});
+test('fragmented and parallel tool calls map to interleaved tool-call chunks', async (t) => {
+  const http = fakeFetch(t, sse(responsesTools));
+  const {instance} = adapter();
   const chunks = await collect(
     instance.stream(
       request('gpt-6', {
@@ -1280,7 +1263,7 @@ test('fragmented and parallel tool calls map to interleaved tool-call chunks', a
   assert.deepEqual(finishOf(chunks), {kind: 'tool-calls'});
 });
 
-test('malformed and array tool arguments never become executable empty calls; truncation remains max-tokens', async () => {
+test('malformed and array tool arguments never become executable empty calls; truncation remains max-tokens', async (t) => {
   for (const argumentsText of ['[]', '{"path":']) {
     for (const truncated of [false, true]) {
       const events = [
@@ -1324,8 +1307,8 @@ test('malformed and array tool arguments never become executable empty calls; tr
           },
         },
       ];
-      const http = fakeFetch(sse(events));
-      const {instance} = adapter({fetch: http.fetch});
+      fakeFetch(t, sse(events));
+      const {instance} = adapter();
       const chunks = await collect(instance.stream(request('gpt-6')));
       const reason = finishOf(chunks);
       assert.deepEqual(
@@ -1345,9 +1328,9 @@ test('malformed and array tool arguments never become executable empty calls; tr
   }
 });
 
-test('tool results and prior tool calls are sent back on the next request as agent-initiated', async () => {
-  const http = fakeFetch(sse(responsesText('ok')));
-  const {instance} = adapter({fetch: http.fetch});
+test('tool results and prior tool calls are sent back on the next request as agent-initiated', async (t) => {
+  const http = fakeFetch(t, sse(responsesText('ok')));
+  const {instance} = adapter();
   const callId = ToolCallId('call_a|fc_a');
   const messages = [
     user('read a.ts'),
@@ -1381,10 +1364,12 @@ test('tool results and prior tool calls are sent back on the next request as age
   assert.match(input, /call_a/);
 });
 
-test('vision requests send the image and the Copilot vision header', async () => {
-  const http = fakeFetch(sse(completionsText('gemini-3-pro', 'a cat'), true));
+test('vision requests send the image and the Copilot vision header', async (t) => {
+  const http = fakeFetch(
+    t,
+    sse(completionsText('gemini-3-pro', 'a cat'), true),
+  );
   const {instance} = adapter({
-    fetch: http.fetch,
     loadImage: async () => ({data: 'aGVsbG8=', mimeType: 'image/png'}),
   });
   const image = {
@@ -1418,16 +1403,17 @@ test('vision requests send the image and the Copilot vision header', async () =>
 });
 
 // --- errors, cancellation, auth refresh ---------------------------------------------------
-test('provider errors never expose echoed access tokens but retain safe status and classification', async () => {
+test('provider errors never expose echoed access tokens but retain safe status and classification', async (t) => {
   const secret = 'tok-1';
   for (const model of ['mai-code-2', 'claude-sonnet-5', 'gemini-3-pro']) {
-    const http = fakeFetch(
+    fakeFetch(
+      t,
       httpError(
         400,
         `context length exceeded; Authorization: Bearer ${secret}`,
       ),
     );
-    const {instance} = adapter({fetch: http.fetch});
+    const {instance} = adapter();
     const chunks = await collect(instance.stream(request(model)));
     const reason = finishOf(chunks);
     assert.equal(
@@ -1444,26 +1430,20 @@ test('provider errors never expose echoed access tokens but retain safe status a
   }
 });
 
-test('a throwing transport cannot expose request secrets in a propagated error or its cause', async () => {
-  const transport: BridgeTransport = async function* () {
+test('a network failure cannot expose tokens in the terminal error', async (t) => {
+  fakeFetch(t, () => {
     throw new Error('network failure Bearer tok-1');
-  };
-  const {instance} = adapter({transports: {'anthropic-messages': transport}});
-  await assert.rejects(
-    collect(instance.stream(request('claude-sonnet-5'))),
-    (error) => {
-      assert.ok(error instanceof Error);
-      assert.equal(error.message.includes('tok-1'), false);
-      assert.equal(error.cause, undefined);
-      assert.equal((error as Error & {code: string}).code, 'TRANSPORT');
-      return true;
-    },
+  });
+  const chunks = await collect(
+    adapter().instance.stream(request('claude-sonnet-5')),
   );
+  assert.equal(finishOf(chunks).kind, 'error');
+  assert.doesNotMatch(JSON.stringify(chunks), /tok-1/);
 });
 
-test('a provider error before the stream is a terminal error finish', async () => {
-  const http = fakeFetch(httpError(400, 'bad request'));
-  const {instance} = adapter({fetch: http.fetch});
+test('a provider error before the stream is a terminal error finish', async (t) => {
+  fakeFetch(t, httpError(400, 'bad request'));
+  const {instance} = adapter();
   const reason = finishOf(
     await collect(instance.stream(request('mai-code-2'))),
   );
@@ -1475,12 +1455,13 @@ test('a provider error before the stream is a terminal error finish', async () =
   assert.equal(reason.kind === 'error' && reason.failure.status, 400);
 });
 
-test('401 before the first chunk invalidates the token once, re-exchanges and retries once', async () => {
+test('401 before the first chunk invalidates the token once, re-exchanges and retries once', async (t) => {
   const http = fakeFetch(
+    t,
     httpError(401, 'token expired'),
     sse(responsesText('ok')),
   );
-  const {instance, tokens} = adapter({fetch: http.fetch});
+  const {instance, tokens} = adapter();
   const chunks = await collect(instance.stream(request('mai-code-2')));
   assert.deepEqual(tokens.invalidated, [1]);
   assert.deepEqual(
@@ -1490,9 +1471,9 @@ test('401 before the first chunk invalidates the token once, re-exchanges and re
   assert.deepEqual(finishOf(chunks), {kind: 'stop'});
 });
 
-test('a second 401 after the retry is a terminal auth error', async () => {
-  const http = fakeFetch(httpError(401, 'no'), httpError(401, 'still no'));
-  const {instance, tokens} = adapter({fetch: http.fetch});
+test('a second 401 after the retry is a terminal auth error', async (t) => {
+  const http = fakeFetch(t, httpError(401, 'no'), httpError(401, 'still no'));
+  const {instance, tokens} = adapter();
   const reason = finishOf(
     await collect(instance.stream(request('claude-sonnet-5'))),
   );
@@ -1501,59 +1482,26 @@ test('a second 401 after the retry is a terminal auth error', async () => {
   assert.equal(reason.kind === 'error' && reason.failure.code, 'AUTH');
 });
 
-test('401 after the first chunk is a terminal error without retry', async () => {
-  let calls = 0;
-  const transport: BridgeTransport = async function* (model) {
-    calls++;
-    const partial = {
-      role: 'assistant',
-      content: [{type: 'text', text: 'x'}],
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0},
-      },
-      stopReason: 'error',
-      errorMessage: '401 unauthorized',
-      timestamp: 0,
-    };
-    yield {type: 'start', partial} as unknown as AssistantMessageEvent;
-    yield {
-      type: 'text_start',
-      contentIndex: 0,
-      partial,
-    } as unknown as AssistantMessageEvent;
-    yield {
-      type: 'text_delta',
-      contentIndex: 0,
-      delta: 'x',
-      partial,
-    } as unknown as AssistantMessageEvent;
-    yield {
-      type: 'error',
-      reason: 'error',
-      error: partial,
-    } as unknown as AssistantMessageEvent;
-  };
-  const {instance, tokens} = adapter({
-    transports: {'openai-responses': transport},
-  });
+test('401 after the first chunk is a terminal error without retry', async (t) => {
+  const http = fakeFetch(
+    t,
+    sse([
+      ...responsesText('x').slice(0, 3),
+      {type: 'error', code: '401', message: '401 unauthorized'},
+    ]),
+  );
+  const {instance, tokens} = adapter();
   const chunks = await collect(instance.stream(request('mai-code-2')));
-  assert.equal(calls, 1);
+  assert.ok(chunks.some((chunk) => chunk.type === 'text-delta'));
+  assert.equal(http.requests.length, 1);
   assert.deepEqual(tokens.invalidated, []);
   const reason = finishOf(chunks);
   assert.equal(reason.kind === 'error' && reason.failure.code, 'AUTH');
 });
 
-test('cancellation via AbortSignal ends the stream as aborted', async () => {
+test('cancellation via AbortSignal ends the stream as aborted', async (t) => {
   const controller = new AbortController();
-  const http = fakeFetch((init) => {
+  fakeFetch(t, (init) => {
     const events = responsesText('slow').slice(0, 3);
     const body = new ReadableStream<Uint8Array>({
       start(stream) {
@@ -1568,7 +1516,7 @@ test('cancellation via AbortSignal ends the stream as aborted', async () => {
       headers: {'content-type': 'text/event-stream'},
     });
   });
-  const {instance} = adapter({fetch: http.fetch});
+  const {instance} = adapter();
   const chunks: StreamChunk[] = [];
   for await (const chunk of instance.stream(
     request('mai-code-2', {signal: controller.signal}),
@@ -1582,16 +1530,15 @@ test('cancellation via AbortSignal ends the stream as aborted', async () => {
   assert.equal(reason.kind, 'aborted');
 });
 
-test('a prepared call keeps its own token generation and model definition across a refresh', async () => {
-  const http = fakeFetch(sse(responsesText('ok')));
+test('a prepared call keeps its own token generation and model definition across a refresh', async (t) => {
+  const http = fakeFetch(t, sse(responsesText('ok')));
   let catalog = snapshot;
   const tokens = fakeTokens(token(1, 'https://api.one.githubcopilot.com'));
-  const instance = new BridgeAdapter({
-    catalog: {ready: async () => catalog},
-    tokens: tokens.tokens,
-    hidden: () => [],
-    fetch: http.fetch,
-  });
+  const instance = new BridgeAdapter(
+    {ready: async () => catalog},
+    tokens.tokens,
+    {hidden: () => []},
+  );
   const prepared = await instance.prepareCall('copilot-bridge', 'gpt-6');
   tokens.set(token(2, 'https://api.two.githubcopilot.com'));
   catalog = {generation: 2, models: []};
@@ -1608,36 +1555,36 @@ test('a prepared call keeps its own token generation and model definition across
   });
 });
 
-test('preparation rejects a model definition and token from different generations', async () => {
+test('preparation rejects a model definition and token from different generations', async (t) => {
   const tokens = fakeTokens(token(1));
-  const http = fakeFetch(sse(responsesText('must not send')));
-  const instance = new BridgeAdapter({
-    catalog: {
+  const http = fakeFetch(t, sse(responsesText('must not send')));
+  const instance = new BridgeAdapter(
+    {
       ready: async () => {
         tokens.set(token(2, BASE, 2));
         return snapshot;
       },
     },
-    tokens: tokens.tokens,
-    hidden: () => [],
-    fetch: http.fetch,
-  });
+    tokens.tokens,
+    {hidden: () => []},
+  );
   await assert.rejects(instance.prepareCall('copilot-bridge', 'gpt-6'), {
     code: 'DISCOVERY_FAILED',
   });
   assert.deepEqual(http.requests, []);
 });
 
-test('401 retry never sends a prepared conversation using a different account', async () => {
+test('401 retry never sends a prepared conversation using a different account', async (t) => {
   const tokens = fakeTokens(token(1));
   const http = fakeFetch(
+    t,
     () => {
       tokens.set(token(2, 'https://api.two.githubcopilot.com', 2));
       return httpError(401, 'expired')();
     },
     sse(responsesText('must not send')),
   );
-  const {instance} = adapter({tokens: tokens.tokens, fetch: http.fetch});
+  const {instance} = adapter({tokens: tokens.tokens});
   await assert.rejects(collect(instance.stream(request('mai-code-2'))), {
     code: 'AUTH',
   });
@@ -1700,17 +1647,17 @@ test('exact lookup and preparation honor pre-abort and stop waiting promptly wit
 });
 
 test('signed out: prepareCall fails with a missing-credential error', async () => {
-  const {AccessTokenError} = await import('../src/host/access-token.ts');
-  const instance = new BridgeAdapter({
-    catalog: {ready: async () => snapshot},
-    hidden: () => [],
-    tokens: {
+  const {AccessTokenError} = await import('../src/host/auth/access-token.ts');
+  const instance = new BridgeAdapter(
+    {ready: async () => snapshot},
+    {
       current: async () => {
         throw new AccessTokenError('signed-out', 'Not signed in');
       },
       invalidate() {},
     },
-  });
+    {hidden: () => []},
+  );
   await assert.rejects(instance.prepareCall('copilot-bridge', 'gpt-6'), {
     code: 'MISSING_CREDENTIAL',
   });

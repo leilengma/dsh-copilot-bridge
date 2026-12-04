@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
+import {mockHttp} from './helpers/http.ts';
 import {
-  createLiveCatalog,
+  LiveCatalog,
   projectCatalog,
   type CatalogModel,
   type CatalogToken,
-} from '../src/host/live-catalog.ts';
+} from '../src/host/copilot/live-catalog.ts';
 import {modelsPayload} from './fixtures/copilot-models.ts';
 
 function byId(models: readonly CatalogModel[]) {
@@ -172,6 +173,7 @@ test('malformed descriptors are skipped and a malformed payload is rejected', ()
 const SECRET = 'tid=secret-access-token';
 
 function harness(
+  t: TestContext,
   options: {
     token?: Partial<CatalogToken>;
     respond?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -180,20 +182,22 @@ function harness(
   const calls: Array<{url: string; init?: RequestInit}> = [];
   const logs: string[] = [];
   let generation = 1;
-  const catalog = createLiveCatalog({
-    token: async () => ({
+  const catalog = new LiveCatalog(
+    async () => ({
       token: SECRET,
       baseUrl: 'https://api.enterprise.githubcopilot.com',
       generation,
       ...options.token,
     }),
-    fetch: async (url, init) => {
+    {warn: (message) => logs.push(message)},
+  );
+  mockHttp(t, {
+    'https://api.enterprise.githubcopilot.com/models': async (url, init) => {
       calls.push({url, ...(init === undefined ? {} : {init})});
       return options.respond
         ? options.respond(url, init)
         : Response.json(modelsPayload);
     },
-    logger: {warn: (message) => logs.push(message)},
   });
   return {
     catalog,
@@ -213,8 +217,8 @@ function deferred<T>() {
   return {promise, resolve};
 }
 
-test('discovery requests <baseUrl>/models with Copilot auth and publishes a ready snapshot of that generation', async () => {
-  const {catalog, calls, setGeneration} = harness();
+test('discovery requests <baseUrl>/models with Copilot auth and publishes a ready snapshot of that generation', async (t) => {
+  const {catalog, calls, setGeneration} = harness(t);
   setGeneration(7);
   let changes = 0;
   catalog.onChange(() => changes++);
@@ -239,9 +243,33 @@ test('discovery requests <baseUrl>/models with Copilot auth and publishes a read
   assert.ok(changes > 0);
 });
 
-test('concurrent refresh and ready calls share one in-flight discovery', async () => {
+test('discovery can retry after token lookup throws synchronously', async (t) => {
+  let first = true;
+  const catalog = new LiveCatalog(
+    () => {
+      if (first) {
+        first = false;
+        throw new Error('lookup unavailable');
+      }
+      return Promise.resolve({
+        token: SECRET,
+        baseUrl: 'https://api.githubcopilot.com',
+        generation: 1,
+      });
+    },
+    {warn() {}},
+  );
+  mockHttp(t, {
+    'https://api.githubcopilot.com/models': () => Response.json(modelsPayload),
+  });
+  await assert.rejects(catalog.refresh(), /discovery failed/);
+  assert.equal((await catalog.refresh()).generation, 1);
+  catalog.dispose();
+});
+
+test('concurrent refresh and ready calls share one in-flight discovery', async (t) => {
   const gate = deferred<Response>();
-  const {catalog, calls} = harness({respond: () => gate.promise});
+  const {catalog, calls} = harness(t, {respond: () => gate.promise});
   const first = catalog.refresh();
   const second = catalog.refresh();
   const waiting = catalog.ready();
@@ -253,24 +281,26 @@ test('concurrent refresh and ready calls share one in-flight discovery', async (
   assert.equal(calls.length, 1);
 });
 
-test('ready triggers discovery only while the catalog is unknown', async () => {
-  const {catalog, calls} = harness();
+test('ready triggers discovery only while the catalog is unknown', async (t) => {
+  const {catalog, calls} = harness(t);
   const snapshot = await catalog.ready();
   assert.equal(await catalog.ready(), snapshot);
   assert.equal(calls.length, 1);
 });
 
-test('a known-empty catalog is ready with no models, unlike an unknown catalog', async () => {
-  const {catalog} = harness({respond: async () => Response.json({data: []})});
+test('a known-empty catalog is ready with no models, unlike an unknown catalog', async (t) => {
+  const {catalog} = harness(t, {
+    respond: async () => Response.json({data: []}),
+  });
   assert.equal(catalog.snapshot(), undefined);
   const snapshot = await catalog.ready();
   assert.deepEqual(snapshot.models, []);
   assert.deepEqual(catalog.state(), {status: 'ready'});
 });
 
-test('a failure after success keeps the last good snapshot and reports a secret-free error state', async () => {
+test('a failure after success keeps the last good snapshot and reports a secret-free error state', async (t) => {
   let fail = false;
-  const {catalog, logs} = harness({
+  const {catalog, logs} = harness(t, {
     respond: async () =>
       fail
         ? new Response(`denied ${SECRET}`, {status: 500})
@@ -292,8 +322,8 @@ test('a failure after success keeps the last good snapshot and reports a secret-
   }
 });
 
-test('a failure with no snapshot leaves the catalog unknown and ready rejects without any fallback', async () => {
-  const {catalog} = harness({
+test('a failure with no snapshot leaves the catalog unknown and ready rejects without any fallback', async (t) => {
+  const {catalog} = harness(t, {
     respond: async () => {
       throw new Error(`socket closed ${SECRET}`);
     },
@@ -306,8 +336,8 @@ test('a failure with no snapshot leaves the catalog unknown and ready rejects wi
   assert.equal(catalog.state().status, 'error');
 });
 
-test('foreign Copilot-prefixed errors and listener errors never leak credentials to state or logs', async () => {
-  const {catalog, logs} = harness({
+test('foreign Copilot-prefixed errors and listener errors never leak credentials to state or logs', async (t) => {
+  const {catalog, logs} = harness(t, {
     respond: async () => {
       throw new Error(`Copilot ${SECRET}`);
     },
@@ -319,7 +349,7 @@ test('foreign Copilot-prefixed errors and listener errors never leak credentials
   assert.equal(JSON.stringify(catalog.state()).includes(SECRET), false);
   assert.equal(logs.join('\n').includes(SECRET), false);
 
-  const successful = harness();
+  const successful = harness(t);
   successful.catalog.onChange(() => {
     throw new Error(`Copilot ${SECRET}`);
   });
@@ -327,16 +357,18 @@ test('foreign Copilot-prefixed errors and listener errors never leak credentials
   assert.equal(successful.logs.join('\n').includes(SECRET), false);
 });
 
-test('an invalid payload is an error, not an empty catalog', async () => {
-  const {catalog} = harness({respond: async () => Response.json({models: []})});
+test('an invalid payload is an error, not an empty catalog', async (t) => {
+  const {catalog} = harness(t, {
+    respond: async () => Response.json({models: []}),
+  });
   await assert.rejects(catalog.refresh(), /invalid/);
   assert.equal(catalog.snapshot(), undefined);
 });
 
-test('reset during an in-flight discovery aborts it and discards its late response', async () => {
+test('reset during an in-flight discovery aborts it and discards its late response', async (t) => {
   const gate = deferred<Response>();
   let signal: AbortSignal | undefined;
-  const {catalog} = harness({
+  const {catalog} = harness(t, {
     respond: async (_url, init) => {
       signal = init?.signal ?? undefined;
       return gate.promise;
@@ -358,10 +390,10 @@ test('reset during an in-flight discovery aborts it and discards its late respon
   assert.deepEqual(catalog.state(), {status: 'loading'});
 });
 
-test('ready for the previous account rejects even when replacement discovery finishes before its late response', async () => {
+test('ready for the previous account rejects even when replacement discovery finishes before its late response', async (t) => {
   const gate = deferred<Response>();
   let first = true;
-  const {catalog, setGeneration} = harness({
+  const {catalog, setGeneration} = harness(t, {
     respond: async () => {
       if (first) {
         first = false;
@@ -381,8 +413,8 @@ test('ready for the previous account rejects even when replacement discovery fin
   assert.equal(catalog.snapshot(), replacement);
 });
 
-test('reset drops the previous snapshot so a new account never sees it', async () => {
-  const {catalog, calls, setGeneration} = harness();
+test('reset drops the previous snapshot so a new account never sees it', async (t) => {
+  const {catalog, calls, setGeneration} = harness(t);
   await catalog.refresh();
   catalog.reset();
   assert.equal(catalog.snapshot(), undefined);
@@ -391,17 +423,17 @@ test('reset drops the previous snapshot so a new account never sees it', async (
   assert.equal(calls.length, 2);
 });
 
-test('a non-HTTPS base URL never receives the access token', async () => {
-  const {catalog, calls} = harness({
+test('a non-HTTPS base URL never receives the access token', async (t) => {
+  const {catalog, calls} = harness(t, {
     token: {baseUrl: 'http://api.githubcopilot.com'},
   });
   await assert.rejects(catalog.refresh(), /HTTPS/);
   assert.equal(calls.length, 0);
 });
 
-test('dispose aborts pending work and stops notifying listeners', async () => {
+test('dispose aborts pending work and stops notifying listeners', async (t) => {
   const gate = deferred<Response>();
-  const {catalog} = harness({respond: () => gate.promise});
+  const {catalog} = harness(t, {respond: () => gate.promise});
   let changes = 0;
   catalog.onChange(() => changes++);
   const pending = catalog.refresh();
@@ -413,8 +445,8 @@ test('dispose aborts pending work and stops notifying listeners', async () => {
   await assert.rejects(catalog.refresh(), /disposed/);
 });
 
-test('onChange returns an unsubscribe function', async () => {
-  const {catalog} = harness();
+test('onChange returns an unsubscribe function', async (t) => {
+  const {catalog} = harness(t);
   let changes = 0;
   const off = catalog.onChange(() => changes++);
   off();

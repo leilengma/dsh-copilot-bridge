@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
-import {
-  createAccessTokens,
-  type AccessTokenDeps,
-} from '../src/host/access-token.ts';
+import {test, type TestContext, beforeEach} from 'node:test';
+import {mockHttp} from './helpers/http.ts';
+import {AccessTokenManager} from '../src/host/auth/access-token.ts';
 
 const NOW = 1_800_000_000_000;
 
@@ -12,33 +10,10 @@ interface Call {
   readonly init: RequestInit | undefined;
 }
 
-/** Deterministic timers: `run()` fires the earliest pending timer. */
-function fakeTimers() {
-  const pending = new Map<number, {fn: () => void; at: number}>();
-  let next = 0;
-  return {
-    setTimeout: (fn: () => void, ms: number) => {
-      pending.set(++next, {fn, at: ms});
-      return next;
-    },
-    clearTimeout: (handle: unknown) => {
-      pending.delete(handle as number);
-    },
-    get size() {
-      return pending.size;
-    },
-    get delays() {
-      return [...pending.values()].map((entry) => entry.at);
-    },
-    run() {
-      const [id, entry] =
-        [...pending.entries()].sort((a, b) => a[1].at - b[1].at)[0] ?? [];
-      assert.ok(id !== undefined && entry, 'no timer pending');
-      pending.delete(id);
-      entry.fn();
-    },
-  };
-}
+beforeEach((t) => {
+  if ('mock' in t)
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: NOW});
+});
 
 function exchange(
   token: string,
@@ -47,7 +22,7 @@ function exchange(
 ) {
   return Response.json({
     token,
-    expires_at: NOW / 1000 + 1800,
+    expires_at: Date.now() / 1000 + 1800,
     refresh_in: 1500,
     ...(api ? {endpoints: {api}} : {}),
     ...extra,
@@ -55,6 +30,7 @@ function exchange(
 }
 
 function setup(
+  t: TestContext,
   options: {
     account?: {token: string; enterpriseHost?: string} | undefined;
     respond?: (call: Call, index: number) => Response | Promise<Response>;
@@ -62,36 +38,36 @@ function setup(
 ) {
   const calls: Call[] = [];
   const logs: string[] = [];
-  const timers = fakeTimers();
   const state = {
     account: 'account' in options ? options.account : {token: 'gho_secret'},
   };
-  const deps: AccessTokenDeps = {
-    readAccount: async () => state.account,
-    fetch: async (url, init) => {
-      const call = {url, init};
-      calls.push(call);
-      return options.respond
-        ? options.respond(call, calls.length - 1)
-        : exchange(
-            `tid=${calls.length}`,
-            'https://api.individual.githubcopilot.com',
-          );
-    },
-    now: () => NOW,
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
-    logger: {warn: (message) => logs.push(message)},
+  const host = state.account?.enterpriseHost ?? 'github.com';
+  const respond = async (url: string, init?: RequestInit) => {
+    const call = {url, init};
+    calls.push(call);
+    return options.respond
+      ? options.respond(call, calls.length - 1)
+      : exchange(
+          `tid=${calls.length}`,
+          'https://api.individual.githubcopilot.com',
+        );
   };
-  return {tokens: createAccessTokens(deps), calls, logs, timers, state};
+  mockHttp(t, {
+    [`https://api.${host}/copilot_internal/v2/token`]: respond,
+    'https://api.acme.ghe.com/copilot_internal/v2/token': respond,
+  });
+  const tokens = new AccessTokenManager(async () => state.account, {
+    warn: (message) => logs.push(message),
+  });
+  return {tokens, calls, logs, state};
 }
 
 function tick() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-test('exchanges the github.com OAuth token for an in-memory Copilot access token', async () => {
-  const {tokens, calls} = setup();
+test('exchanges the github.com OAuth token for an in-memory Copilot access token', async (t) => {
+  const {tokens, calls} = setup(t);
   const token = await tokens.current();
   assert.equal(token.token, 'tid=1');
   assert.equal(token.baseUrl, 'https://api.individual.githubcopilot.com');
@@ -108,8 +84,8 @@ test('exchanges the github.com OAuth token for an in-memory Copilot access token
   assert.ok(calls[0]?.init?.signal);
 });
 
-test('Enterprise accounts exchange at their host and use the enterprise-derived base URL', async () => {
-  const {tokens, calls} = setup({
+test('Enterprise accounts exchange at their host and use the enterprise-derived base URL', async (t) => {
+  const {tokens, calls} = setup(t, {
     account: {token: 'ghu_ent', enterpriseHost: 'acme.ghe.com'},
     respond: () => exchange('tid=ent', 'https://copilot-api.acme.ghe.com'),
   });
@@ -121,12 +97,12 @@ test('Enterprise accounts exchange at their host and use the enterprise-derived 
   assert.equal(token.baseUrl, 'https://copilot-api.acme.ghe.com');
 });
 
-test('accepts only allowlisted HTTPS Copilot API origins', async () => {
+test('accepts only allowlisted HTTPS Copilot API origins', async (t) => {
   for (const api of [
     'https://api.githubcopilot.com',
     'https://api.business.githubcopilot.com/',
   ]) {
-    const {tokens} = setup({respond: () => exchange('tid', api)});
+    const {tokens} = setup(t, {respond: () => exchange('tid', api)});
     assert.equal((await tokens.current()).baseUrl, api.replace(/\/$/, ''));
   }
   for (const api of [
@@ -139,7 +115,7 @@ test('accepts only allowlisted HTTPS Copilot API origins', async () => {
     'https://api.githubcopilot.com/v1',
     'not a url',
   ]) {
-    const {tokens, logs} = setup({
+    const {tokens, logs} = setup(t, {
       respond: () => exchange('tid=secret-access', api),
     });
     await assert.rejects(
@@ -154,12 +130,12 @@ test('accepts only allowlisted HTTPS Copilot API origins', async () => {
   }
 });
 
-test('signed-out, failed and malformed exchanges reject without exposing tokens', async () => {
-  await assert.rejects(setup({account: undefined}).tokens.current(), {
+test('signed-out, failed and malformed exchanges reject without exposing tokens', async (t) => {
+  await assert.rejects(setup(t, {account: undefined}).tokens.current(), {
     reason: 'signed-out',
   });
   await assert.rejects(
-    setup({
+    setup(t, {
       account: {token: 'x', enterpriseHost: 'evil/host'},
     }).tokens.current(),
     {reason: 'invalid-host'},
@@ -179,7 +155,7 @@ test('signed-out, failed and malformed exchanges reject without exposing tokens'
     ],
   ] as const) {
     await assert.rejects(
-      setup({respond}).tokens.current(),
+      setup(t, {respond}).tokens.current(),
       (error: Error & {reason?: string}) => {
         assert.equal(error.reason, reason);
         assert.doesNotMatch(error.message, /secret/);
@@ -189,12 +165,12 @@ test('signed-out, failed and malformed exchanges reject without exposing tokens'
   }
 });
 
-test('concurrent current() calls share one exchange and later calls reuse the cached token', async () => {
+test('concurrent current() calls share one exchange and later calls reuse the cached token', async (t) => {
   let resume!: () => void;
   const gate = new Promise<void>((resolve) => {
     resume = resolve;
   });
-  const {tokens, calls} = setup({
+  const {tokens, calls} = setup(t, {
     respond: async () => {
       await gate;
       return exchange('tid=shared', 'https://api.githubcopilot.com');
@@ -210,8 +186,8 @@ test('concurrent current() calls share one exchange and later calls reuse the ca
   assert.equal(calls.length, 1);
 });
 
-test('a changed account or host re-exchanges with a new generation', async () => {
-  const {tokens, calls, state} = setup();
+test('a changed account or host re-exchanges with a new generation', async (t) => {
+  const {tokens, calls, state} = setup(t);
   const first = await tokens.current();
   state.account = {token: 'gho_secret', enterpriseHost: 'acme.ghe.com'};
   const second = await tokens.current();
@@ -223,13 +199,15 @@ test('a changed account or host re-exchanges with a new generation', async () =>
   assert.notEqual(second.generation, first.generation);
 });
 
-test('the refresh timer re-exchanges before expiry, bumps the generation and emits a refresh event', async () => {
-  const {tokens, calls, timers} = setup();
+test('the refresh timer re-exchanges before expiry, bumps the generation and emits a refresh event', async (t) => {
+  const {tokens, calls} = setup(t);
   const first = await tokens.current();
-  assert.deepEqual(timers.delays, [1_500_000]);
+  t.mock.timers.tick(1_499_999);
+  await tick();
+  assert.equal(calls.length, 1);
   const events: number[] = [];
   tokens.onRefresh((token) => events.push(token.generation));
-  timers.run();
+  t.mock.timers.tick(1);
   await tick();
   await tick();
   assert.equal(calls.length, 2);
@@ -237,28 +215,32 @@ test('the refresh timer re-exchanges before expiry, bumps the generation and emi
   assert.equal(second.token, 'tid=2');
   assert.ok(second.generation > first.generation);
   assert.deepEqual(events, [second.generation]);
-  assert.equal(timers.size, 1);
 });
 
-test('a failed refresh keeps the current token, logs no secrets and retries later', async () => {
-  const {tokens, timers, logs} = setup({
+test('a failed refresh keeps the current token, logs no secrets and retries later', async (t) => {
+  const {tokens, calls, logs} = setup(t, {
     respond: (_call, index) =>
       index === 0
         ? exchange('tid=1', 'https://api.githubcopilot.com')
         : new Response('gho_secret', {status: 500}),
   });
   const first = await tokens.current();
-  timers.run();
+  t.mock.timers.tick(1_500_000);
   await tick();
   await tick();
   assert.equal(await tokens.current(), first);
   assert.equal(logs.length, 1);
   assert.doesNotMatch(logs.join(), /secret|tid=/);
-  assert.deepEqual(timers.delays, [60_000]);
+  t.mock.timers.tick(59_999);
+  await tick();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(calls.length, 3);
 });
 
-test('invalidate after a 401 triggers one re-exchange and refresh notification without changing account lifetime', async () => {
-  const {tokens, calls} = setup();
+test('invalidate after a 401 triggers one re-exchange and refresh notification without changing account lifetime', async (t) => {
+  const {tokens, calls} = setup(t);
   const refreshed: number[] = [];
   tokens.onRefresh((value) => refreshed.push(value.generation));
   const stale = await tokens.current();
@@ -290,12 +272,12 @@ test('invalidate after a 401 triggers one re-exchange and refresh notification w
   );
 });
 
-test('reset during an in-flight exchange discards its result', async () => {
+test('reset during an in-flight exchange discards its result', async (t) => {
   let resume!: () => void;
   const gate = new Promise<void>((resolve) => {
     resume = resolve;
   });
-  const {tokens, calls, timers} = setup({
+  const {tokens, calls} = setup(t, {
     respond: async (_call, index) => {
       if (index === 0) {
         await gate;
@@ -308,17 +290,18 @@ test('reset during an in-flight exchange discards its result', async () => {
   tokens.reset();
   resume();
   await assert.rejects(pending, {reason: 'reset'});
-  assert.equal(timers.size, 0);
+  t.mock.timers.tick(1_800_000);
+  await tick();
   assert.equal((await tokens.current()).token, 'tid=1');
   assert.equal(calls.length, 2);
 });
 
-test('a caller abort signal rejects its own wait only', async () => {
+test('a caller abort signal rejects its own wait only', async (t) => {
   let resume!: () => void;
   const gate = new Promise<void>((resolve) => {
     resume = resolve;
   });
-  const {tokens} = setup({
+  const {tokens} = setup(t, {
     respond: async () => {
       await gate;
       return exchange('tid', 'https://api.githubcopilot.com');
@@ -334,16 +317,23 @@ test('a caller abort signal rejects its own wait only', async () => {
   assert.equal((await other).token, 'tid');
 });
 
-test('dispose clears timers and listeners and rejects later calls', async () => {
-  const {tokens, timers, calls} = setup();
+test('serializing the public manager does not expose cached credentials', async (t) => {
+  const {tokens} = setup(t);
+  await tokens.current();
+  assert.equal(JSON.stringify(tokens), '{}');
+  tokens.dispose();
+});
+
+test('dispose clears timers and listeners and rejects later calls', async (t) => {
+  const {tokens, calls} = setup(t);
   let events = 0;
   tokens.onRefresh(() => {
     events++;
   });
   await tokens.current();
-  assert.equal(timers.size, 1);
   tokens.dispose();
-  assert.equal(timers.size, 0);
+  t.mock.timers.tick(1_800_000);
+  await tick();
   await assert.rejects(tokens.current(), {reason: 'disposed'});
   assert.equal(events, 0);
   assert.equal(calls.length, 1);

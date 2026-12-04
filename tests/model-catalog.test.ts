@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {AuthStatus} from '../src/shared/contract.ts';
-import {modelCatalog} from '../src/host/model-catalog.ts';
+import {modelCatalog} from '../src/host/harness/model-catalog.ts';
 import {
   projectCatalog,
   type CatalogSnapshot,
-} from '../src/host/live-catalog.ts';
+} from '../src/host/copilot/live-catalog.ts';
 import {modelsPayload} from './fixtures/copilot-models.ts';
 
 const status: AuthStatus = {

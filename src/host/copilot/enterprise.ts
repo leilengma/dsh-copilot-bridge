@@ -1,4 +1,4 @@
-import {GITHUB_DOTCOM} from '../shared/contract.ts';
+import {GITHUB_DOTCOM} from '../../shared/contract.ts';
 
 /** Raised for a value that is neither a URL nor a hostname. */
 export class InvalidEnterpriseUrlError extends Error {

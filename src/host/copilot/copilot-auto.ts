@@ -1,5 +1,5 @@
 import {attributionHeaders, LlmError} from '@deepseek-ai/dsh-llm';
-import type {AccessToken} from './access-token.ts';
+import type {AccessToken} from '../auth/access-token.ts';
 import {
   COPILOT_AUTO_API_VERSION,
   COPILOT_EDITOR_HEADERS,
@@ -14,7 +14,6 @@ export async function selectCopilotAuto(
   prompt: string,
   hasImage: boolean,
   signal: AbortSignal,
-  fetch: typeof githubFetch = githubFetch,
 ): Promise<{
   readonly id: string;
   readonly sessionToken: string;
@@ -34,7 +33,7 @@ export async function selectCopilotAuto(
   let response: Response;
   try {
     checkSignal();
-    response = await fetch(`${access.baseUrl.replace(/\/+$/, '')}/auto`, {
+    response = await githubFetch(`${access.baseUrl.replace(/\/+$/, '')}/auto`, {
       method: 'POST',
       headers: {
         ...COPILOT_EDITOR_HEADERS,

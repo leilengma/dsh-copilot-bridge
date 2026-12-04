@@ -1,5 +1,5 @@
+import type {CopilotAccount} from '../auth/account.ts';
 import {attributionHeaders} from '@deepseek-ai/dsh-llm';
-import type {BridgeAccount} from './bridge-credentials.ts';
 import {asJsonObject} from './json-object.ts';
 import {githubFetch} from './transport.ts';
 
@@ -28,7 +28,7 @@ function projectManagedModel(raw: unknown): string | undefined {
  * discard stale results if the active account changes.
  */
 export async function readCopilotManagedModel(
-  account: BridgeAccount,
+  account: CopilotAccount,
   options: {
     readonly fetch?: typeof githubFetch;
     readonly signal?: AbortSignal;

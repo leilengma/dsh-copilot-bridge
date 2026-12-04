@@ -9,7 +9,7 @@ import {
   deleteBridgeAccount,
   readBridgeAccount,
   writeBridgeAccount,
-} from '../src/host/bridge-credentials.ts';
+} from '../src/host/harness/bridge-credentials.ts';
 
 class FakeStore {
   readonly records = new Map<string, CredentialRecord>();

@@ -1,3 +1,4 @@
+import type {CopilotAccount} from '../auth/account.ts';
 import {
   credentialKey,
   type CredentialProvider,
@@ -8,21 +9,7 @@ import {
   BRIDGE_RECORD_ID,
   BRIDGE_RECORD_KEY,
   BRIDGE_RECORD_SCOPE,
-} from '../shared/contract.ts';
-
-/**
- * The bridge's own sign-in, stored at `copilot-bridge/github`.
- *
- * Only the long-lived GitHub OAuth token lives here; the Copilot access token
- * is exchanged into host memory. The native `llm-pi-ai/github-copilot` record
- * belongs to the user and is never read or written.
- */
-export interface BridgeAccount {
-  /** GitHub OAuth token (`ghu_…`). */
-  readonly token: string;
-  /** GitHub Enterprise host the token was issued by; absent for github.com. */
-  readonly enterpriseHost?: string;
-}
+} from '../../shared/contract.ts';
 
 /** The slice of the Harness credential service this plugin uses. */
 export type CredentialStore = Pick<
@@ -46,7 +33,7 @@ export function bridgeRecordKey() {
 /** Safe accessor: anything but a well-formed bridge grant reads as signed out. */
 export function bridgeAccount(
   record: CredentialRecord | undefined,
-): BridgeAccount | undefined {
+): CopilotAccount | undefined {
   if (
     record?.kind !== 'grant' ||
     typeof record.payload !== 'object' ||
@@ -69,7 +56,7 @@ export function bridgeAccount(
 /** Read the account if the credential service and a valid bridge grant are available. */
 export async function readBridgeAccount(
   store: Pick<CredentialProvider, 'readRecord'> | undefined,
-): Promise<BridgeAccount | undefined> {
+): Promise<CopilotAccount | undefined> {
   return bridgeAccount(await store?.readRecord(bridgeRecordKey()));
 }
 
@@ -80,7 +67,7 @@ export async function readBridgeAccount(
  */
 export async function writeBridgeAccount(
   store: CredentialStore,
-  account: BridgeAccount,
+  account: CopilotAccount,
   signal?: AbortSignal,
 ): Promise<void> {
   const checkActive = () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readCopilotManagedModel} from '../src/host/copilot-managed-settings.ts';
+import {readCopilotManagedModel} from '../src/host/copilot/copilot-managed-settings.ts';
 
 const account = {token: 'bridge-test-grant'};
 

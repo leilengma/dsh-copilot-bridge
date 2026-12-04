@@ -1,7 +1,8 @@
+import {readBridgeAccount} from '../src/host/harness/bridge-credentials.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {credentialKey} from '@deepseek-ai/dsh-credentials';
-import {createCopilotUsage} from '../src/host/copilot-usage.ts';
+import {createCopilotUsage} from '../src/host/copilot/copilot-usage.ts';
 
 function record(token = 'secret-token', enterpriseHost?: string) {
   return {
@@ -29,16 +30,17 @@ const quota = {
 
 test('account usage projects exact credits from remaining quota without exposing credentials or raw account data', async () => {
   const read = createCopilotUsage({
-    credentials: () => ({
-      readRecord: async (key) => {
-        assert.deepEqual(
-          key,
-          credentialKey('copilot-bridge', 'github'),
-          'reads only the bridge record',
-        );
-        return record();
-      },
-    }),
+    readAccount: () =>
+      readBridgeAccount({
+        readRecord: async (key) => {
+          assert.deepEqual(
+            key,
+            credentialKey('copilot-bridge', 'github'),
+            'reads only the bridge record',
+          );
+          return record();
+        },
+      }),
     fetch: async (url, init) => {
       assert.equal(url, 'https://api.github.com/copilot_internal/user');
       assert.equal(
@@ -72,9 +74,10 @@ test('account usage projects exact credits from remaining quota without exposing
 
 test('usage uses the stored issuer, not a configured host, and handles request-based/unlimited plans', async () => {
   const read = createCopilotUsage({
-    credentials: () => ({
-      readRecord: async () => record('enterprise-secret', 'acme.ghe.com'),
-    }),
+    readAccount: () =>
+      readBridgeAccount({
+        readRecord: async () => record('enterprise-secret', 'acme.ghe.com'),
+      }),
     fetch: async (url) => {
       assert.equal(url, 'https://api.acme.ghe.com/copilot_internal/user');
       return Response.json({
@@ -99,7 +102,7 @@ test('usage uses the stored issuer, not a configured host, and handles request-b
 
 test('missing exact remaining quota never invents used credits from a rounded percentage', async () => {
   const read = createCopilotUsage({
-    credentials: () => ({readRecord: async () => record()}),
+    readAccount: () => readBridgeAccount({readRecord: async () => record()}),
     fetch: async () =>
       Response.json({
         token_based_billing: true,
@@ -125,7 +128,7 @@ test('missing exact remaining quota never invents used credits from a rounded pe
 test('signed-out callers never perform a network request; failures and malformed data are unavailable', async () => {
   let calls = 0;
   const absent = createCopilotUsage({
-    credentials: () => undefined,
+    readAccount: () => readBridgeAccount(undefined),
     fetch: async () => {
       calls++;
       throw Error('secret');
@@ -148,7 +151,7 @@ test('signed-out callers never perform a network request; failures and malformed
       }),
   ]) {
     const read = createCopilotUsage({
-      credentials: () => ({readRecord: async () => record()}),
+      readAccount: () => readBridgeAccount({readRecord: async () => record()}),
       fetch,
     });
     assert.deepEqual(await read(), {state: 'unavailable'});
@@ -162,7 +165,7 @@ test('concurrent reads deduplicate, but opening again fetches fresh quota', asyn
     resume = resolve;
   });
   const read = createCopilotUsage({
-    credentials: () => ({readRecord: async () => record()}),
+    readAccount: () => readBridgeAccount({readRecord: async () => record()}),
     fetch: async () => {
       calls++;
       await wait;
@@ -187,7 +190,7 @@ test('delayed quota for a removed or replaced account cannot be returned as curr
       resume = resolve;
     });
     const read = createCopilotUsage({
-      credentials: () => ({readRecord: async () => current}),
+      readAccount: () => readBridgeAccount({readRecord: async () => current}),
       fetch: async () => {
         await wait;
         return Response.json(quota);
