@@ -30,6 +30,18 @@ export type FlowState =
   | 'denied'
   | 'error';
 
+/** Copilot Auto routing preferences; absence preserves GitHub's server default. */
+export const COPILOT_AUTO_TIERS = [
+  'efficiency',
+  'balance',
+  'intelligence',
+] as const;
+export type CopilotAutoTier = (typeof COPILOT_AUTO_TIERS)[number];
+
+export function isCopilotAutoTier(value: unknown): value is CopilotAutoTier {
+  return COPILOT_AUTO_TIERS.some((tier) => tier === value);
+}
+
 /** Answer of `GET /status`, `POST /login`, `POST /logout`, and `POST /enterprise-url`. */
 export interface AuthStatus {
   readonly authenticated: boolean;
@@ -60,6 +72,7 @@ export interface AuthStatus {
   readonly hiddenModels?: readonly string[];
   /** Saved exact model ids pinned to the top of the bridge catalog; only present when authenticated. */
   readonly pinnedModels?: readonly string[];
+  readonly autoTier?: CopilotAutoTier;
 }
 
 /** Provider-reported AI credits per 1M tokens; absent fields are unknown (not zero). */

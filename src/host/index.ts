@@ -152,6 +152,7 @@ export function apply(ctx: Context, config: Config): void {
     const adapter = new BridgeAdapter(discovery, tokens, {
       hidden: () => configStore.readHidden(),
       pinned: () => configStore.readPinned(),
+      autoTier: () => configStore.readAutoTier(),
       managedModel: () => discovery.managedModel,
       get loadImage() {
         const attachments = llmCtx.get('attachments');

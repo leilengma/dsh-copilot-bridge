@@ -46,7 +46,9 @@ Signing out deletes only the bridge credential, drops its in-memory access token
 
 When your signed-in Copilot account advertises a supported Auto model pool, **Auto** appears under **GitHub Copilot Bridge** in the model picker. You can pin or hide it like other bridge models. The bridge sends the latest user prompt and an image-present flag when applicable to GitHub's selector, then sends the conversation to the model GitHub chose. The session remains on **Auto**. Selection runs for each inference request, including requests after a tool call, so the underlying model can change. If routing fails or GitHub selects an incompatible model, retry or choose a concrete model; the bridge does not silently substitute one.
 
-If GitHub reports an organization-managed default and that model is visible in the picker, it gets an **Org default** badge. This is informational: the bridge does not change your Harness default, switch an existing conversation, or lock the choice. Auto uses the provider's default tier without displaying an unverified tier or discount.
+If GitHub reports an organization-managed default and that model is visible in the picker, it gets an **Org default** badge. This is informational: the bridge does not change your Harness default, switch an existing conversation, or lock the choice.
+
+In **GitHub Copilot → Models → Auto: Optimize for**, choose **Efficiency** (lower cost), **Balance** (cost, quality, and latency), or **Intelligence** (quality). The choice is saved for this Harness profile and applies only to Auto. Choose **Provider default** to let GitHub choose the tier as before.
 
 ### Thinking compatibility
 

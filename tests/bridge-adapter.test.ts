@@ -116,6 +116,44 @@ test('Auto selects on dispatch and forwards the selected model and session token
   assert.equal(chat?.headers.get('copilot-session-token'), 'router-session');
 });
 
+test('Auto sends the current profile tier only to the routing endpoint', async (t) => {
+  const choose = () =>
+    Response.json({
+      selected_model: {id: 'gpt-6'},
+      session_token: 'router-session',
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+    });
+  const http = fakeFetch(
+    t,
+    choose,
+    sse(responsesText('routed')),
+    choose,
+    sse(responsesText('routed')),
+    sse(responsesText('manual')),
+  );
+  const preference: {tier: 'efficiency' | 'intelligence'} = {
+    tier: 'efficiency',
+  };
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    autoTier: () => preference.tier,
+  });
+  await collect(instance.stream(request('auto')));
+  preference.tier = 'intelligence';
+  await collect(instance.stream(request('auto')));
+  await collect(instance.stream(request('gpt-6')));
+  assert.deepEqual(
+    http.requests.map(({url, body}) => [new URL(url).pathname, body.tier]),
+    [
+      ['/auto', 'efficiency'],
+      ['/responses', undefined],
+      ['/auto', 'intelligence'],
+      ['/responses', undefined],
+      ['/responses', undefined],
+    ],
+  );
+});
+
 test('Auto rejects outside-pool models and expired sessions without sending chat', async (t) => {
   for (const [id, expires_at] of [
     ['gpt-6', 1],

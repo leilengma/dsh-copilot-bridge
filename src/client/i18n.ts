@@ -59,6 +59,13 @@ const EN = {
   pinModel: 'Pin model {id}',
   unpinModel: 'Unpin model {id}',
   modelName: 'Name',
+  autoOptimizeFor: 'Auto: Optimize for',
+  autoTierDefault: 'Provider default',
+  autoTier_efficiency: 'Efficiency',
+  autoTier_balance: 'Balance',
+  autoTier_intelligence: 'Intelligence',
+  autoTierHint:
+    'Efficiency prioritizes lower cost, Balance weighs cost, quality, and latency, and Intelligence prioritizes quality. Applies to Auto in this profile.',
   contextSize: 'Context size',
   capabilities: 'Capabilities',
   modelCost: 'Cost (Credits per 1M tokens)',
@@ -90,7 +97,7 @@ const EN = {
   hideModel: 'Hide {id}',
   noMatchingModels: 'No matching models',
   hiddenModelsReadOnly:
-    "This profile cannot save settings from here (no settings service or profile entry). Set hiddenModels and pinnedModels in the profile's cordis.patch.yml instead.",
+    "This profile cannot save settings from here (no settings service or profile entry). Set hiddenModels, pinnedModels, and autoTier in the profile's cordis.patch.yml instead.",
   hiddenModelsWarning:
     'Hidden models are removed from the picker, but remain available to sessions already using them.',
   pluginVersion: 'Plugin version:',
@@ -174,6 +181,13 @@ const ZH: Dictionary = {
   pinModel: '置顶模型 {id}',
   unpinModel: '取消置顶模型 {id}',
   modelName: '名称',
+  autoOptimizeFor: '自动选型：优化目标',
+  autoTierDefault: '提供商默认设置',
+  autoTier_efficiency: '效率',
+  autoTier_balance: '平衡',
+  autoTier_intelligence: '智能',
+  autoTierHint:
+    '效率优先降低费用，平衡兼顾费用、质量和延迟，智能优先保证质量。适用于此配置档中的自动选型。',
   contextSize: '上下文大小',
   capabilities: '能力',
   modelCost: '费用（积分 / 百万 token）',

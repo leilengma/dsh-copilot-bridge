@@ -9,6 +9,8 @@ test('catalog outages preserve saved pins without permitting new ones', async ()
     {
       writable: () => true,
       readHidden: () => ['hidden'],
+      readAutoTier: () => undefined,
+      writeAutoTier: async () => {},
       readPinned: () => ['saved'],
       writeHidden: async () => {},
       writePinned: async (ids) => {

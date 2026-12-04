@@ -1,5 +1,6 @@
 import {attributionHeaders, LlmError} from '@deepseek-ai/dsh-llm';
 import {type GenerateOptions, type StreamChunk} from '@deepseek-ai/dsh-llm';
+import type {CopilotAutoTier} from '../../../shared/contract.ts';
 import {type TranscriptContext} from '@earendil-works/pi-ai';
 import {
   type AccessToken,
@@ -35,6 +36,7 @@ export async function* streamCall(
   bound: BoundCall,
   tokens: Pick<AccessTokenManager, 'current' | 'invalidate'>,
   loadImage: ImageLoader | undefined,
+  autoTier: CopilotAutoTier | undefined,
 ): AsyncGenerator<StreamChunk> {
   options = {
     ...options,
@@ -95,6 +97,7 @@ export async function* streamCall(
           bound.model,
           token,
           loadImage !== undefined,
+          autoTier,
         );
         model = selected.model;
         routing = selected;

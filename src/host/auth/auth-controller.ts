@@ -202,6 +202,11 @@ export class AuthController {
     return this.status();
   }
 
+  async setAutoTier(input: unknown): Promise<AuthStatus> {
+    await this.preferences.setAutoTier(input);
+    return this.status();
+  }
+
   private schedule(attempt: PollAttempt): void {
     this.timer = setTimeout(() => {
       if (attempt.signal.aborted) {

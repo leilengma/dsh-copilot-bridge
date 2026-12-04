@@ -337,9 +337,23 @@ test('Models offers manual refresh and shows catalog loading and retryable error
     busy: false,
     onSave: props.onSave,
     onSavePins: props.onSavePins,
+    onSaveAutoTier: async () => {},
     onRefresh: () => {},
   };
   const ready = ui.renderModels(display);
+  assert.doesNotMatch(ready, /Auto: Optimize for/);
+  const auto = ui.renderModels({
+    ...display,
+    catalog: {
+      status: {...status, autoTier: 'balance'},
+      state: 'ready',
+      models: [{id: 'auto', name: 'Auto'}],
+    },
+  });
+  assert.match(auto, /Auto: Optimize for/);
+  assert.match(auto, /<option value="balance" selected="">Balance<\/option>/);
+  assert.match(auto, /<option value="efficiency">Efficiency<\/option>/);
+  assert.match(auto, /<option value="intelligence">Intelligence<\/option>/);
   assert.match(ready, /<button[^>]*>Refresh<\/button>/);
   assert.match(ready, /Claude Haiku 4.5/);
   assert.match(ready, /Disabled model/);
@@ -385,6 +399,7 @@ test('a failed catalog read remains retryable even when the previous snapshot wa
     loadError: 'Connection interrupted',
     onSave: props.onSave,
     onSavePins: props.onSavePins,
+    onSaveAutoTier: async () => {},
     onRefresh: () => {},
   });
   assert.match(html, /Connection interrupted/);
@@ -458,6 +473,7 @@ test('both locales translate every key and render model discovery states and dis
         busy: false,
         onSave: props.onSave,
         onSavePins: props.onSavePins,
+        onSaveAutoTier: async () => {},
         onRefresh: () => {},
       };
       const html = ui.renderModels(display);
@@ -601,6 +617,7 @@ test('pin failures stay inline in both locales while preserving the confirmed pi
         onRefresh: () => {},
         onSave: props.onSave,
         onSavePins: props.onSavePins,
+        onSaveAutoTier: async () => {},
       });
       assert.match(html, /role="alert"[^>]*>Could not save pins<\/p>/);
       assert.ok(

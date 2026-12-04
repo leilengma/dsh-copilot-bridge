@@ -53,6 +53,16 @@ export const css = {
     fontWeight: 500,
     color: 'var(--dsw-alias-label-primary)',
   },
+  select: {
+    minHeight: 36,
+    maxWidth: '100%',
+    padding: '4px 8px',
+    border: '1px solid var(--dsw-alias-border-l2)',
+    borderRadius: 8,
+    background: 'var(--dsw-alias-bg-layer-1)',
+    color: 'var(--dsw-alias-label-primary)',
+    font: 'inherit',
+  },
   actions: {display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap'},
   field: {display: 'flex', flexDirection: 'column', gap: 8},
   label: {
