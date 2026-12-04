@@ -121,7 +121,9 @@ export class AuthController {
 
   /** Reuse a pending authorization until its device code expires. */
   async login(): Promise<AuthStatus> {
-    if (this.disposed) throw new Error('GitHub sign-in is disposed');
+    if (this.disposed) {
+      throw new Error('GitHub sign-in is disposed');
+    }
     const observed = this.lifetime.signal;
     const host = this.configuredDomain();
     const account = await readBridgeAccount(this.credentials());
@@ -129,8 +131,9 @@ export class AuthController {
     if (
       account ||
       (this.flow.state === 'pending' && Date.now() < this.flow.expiresAt)
-    )
+    ) {
       return this.status();
+    }
 
     this.cancelLogin();
     const signal = this.lifetime.signal;
@@ -178,10 +181,11 @@ export class AuthController {
 
   async setEnterpriseUrl(input: string): Promise<AuthStatus> {
     const host = normalizeEnterpriseDomain(input);
-    if (!this.config.writable())
+    if (!this.config.writable()) {
       throw new Error(
         'saving the enterprise URL needs the settings service and a profile entry',
       );
+    }
     this.cancelLogin();
     await this.config.write(host);
     this.logger.info(`GitHub host set to ${host ?? GITHUB_DOTCOM}`);
@@ -200,14 +204,17 @@ export class AuthController {
 
   private schedule(attempt: PollAttempt): void {
     this.timer = setTimeout(() => {
-      if (attempt.signal.aborted) return;
+      if (attempt.signal.aborted) {
+        return;
+      }
       this.timer = undefined;
       void this.poll(attempt).catch(() => {
-        if (!attempt.signal.aborted)
+        if (!attempt.signal.aborted) {
           this.flow = {
             state: 'error',
             message: 'GitHub device polling failed.',
           };
+        }
       });
     }, attempt.intervalSeconds * 1000);
   }
@@ -219,7 +226,9 @@ export class AuthController {
       return;
     }
     const result = await pollDeviceFlow(attempt.device, attempt.signal);
-    if (attempt.signal.aborted) return;
+    if (attempt.signal.aborted) {
+      return;
+    }
     switch (result.state) {
       case 'done':
         await this.completeLogin(attempt, result.token);
@@ -260,14 +269,20 @@ export class AuthController {
         signal,
       );
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        return;
+      }
       this.flow = {state: 'error', message: errorMessage(error)};
       this.logger.error(error);
       return;
     }
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      return;
+    }
     await this.preferences.reset(signal);
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      return;
+    }
     this.flow = {state: 'authenticated'};
     this.logger.info(`GitHub Copilot sign-in at ${device.domain} completed`);
     await this.bestEffort('Sign-in follow-up failed', () =>
@@ -280,16 +295,18 @@ export class AuthController {
   }
 
   private ensureCurrent(signal: AbortSignal, host: string | undefined): void {
-    if (signal.aborted || host !== this.configuredDomain())
+    if (signal.aborted || host !== this.configuredDomain()) {
       throw new Error('GitHub sign-in was cancelled');
+    }
   }
 
   private requireCredentials(action: string): CredentialStore {
     const store = this.credentials();
-    if (!store)
+    if (!store) {
       throw new Error(
         `${action} needs the credentials service; mount dsh-credentials-local`,
       );
+    }
     return store;
   }
 

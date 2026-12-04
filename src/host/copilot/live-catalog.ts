@@ -62,7 +62,9 @@ export function selectableCatalog(
     (model): model is SupportedCatalogModel =>
       model.supported && model.autoCandidate === true,
   );
-  if (!candidates.length) return models;
+  if (!candidates.length) {
+    return models;
+  }
 
   const min = (key: 'contextWindow' | 'maxOutputTokens') => {
     const values = candidates.flatMap((model) => model[key] ?? []);
@@ -337,7 +339,9 @@ export class LiveCatalog {
     const previous = this.status;
     this.status = {status: 'loading'};
     const promise = this.discover(abort, this.epoch).finally(() => {
-      if (this.inFlight?.abort === abort) this.inFlight = undefined;
+      if (this.inFlight?.abort === abort) {
+        this.inFlight = undefined;
+      }
     });
     this.inFlight = {promise, abort};
     if (previous.status !== 'loading') {
@@ -349,15 +353,23 @@ export class LiveCatalog {
   /** Join in-flight discovery, falling back only to a snapshot from this account. */
   async ready(): Promise<CatalogSnapshot> {
     const started = this.epoch;
-    if (!this.inFlight && this.current) return this.current;
+    if (!this.inFlight && this.current) {
+      return this.current;
+    }
     try {
       const snapshot = await this.refresh();
-      if (started !== this.epoch) throw cancelled();
+      if (started !== this.epoch) {
+        throw cancelled();
+      }
       return snapshot;
     } catch (error) {
       // A failed refresh is non-destructive only within the same account/host epoch.
-      if (started !== this.epoch) throw cancelled();
-      if (this.current) return this.current;
+      if (started !== this.epoch) {
+        throw cancelled();
+      }
+      if (this.current) {
+        return this.current;
+      }
       throw error;
     }
   }
@@ -378,7 +390,9 @@ export class LiveCatalog {
       this.current !== undefined || this.status.status !== 'loading';
     this.current = undefined;
     this.status = {status: 'loading'};
-    if (changed) this.changeListeners.emit();
+    if (changed) {
+      this.changeListeners.emit();
+    }
   }
 
   onChange(listener: () => void): () => void {

@@ -68,7 +68,9 @@ export async function* streamCall(
     try {
       token = await tokens.current(options.signal);
     } catch (error) {
-      if (options.signal?.aborted) throw aborted();
+      if (options.signal?.aborted) {
+        throw aborted();
+      }
       throw tokenError(error);
     }
     if (
@@ -115,7 +117,9 @@ export async function* streamCall(
         ? lastContext.context
         : await waitFor(toContext(options, model, loadImage), options.signal);
     lastContext = {model, context};
-    if (options.signal?.aborted) throw aborted();
+    if (options.signal?.aborted) {
+      throw aborted();
+    }
     if (routing && routing.expiresAt <= Date.now()) {
       throw new LlmError(
         'Copilot Auto selection expired; retry or choose a model manually',

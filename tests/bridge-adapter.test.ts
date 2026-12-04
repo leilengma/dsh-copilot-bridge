@@ -24,7 +24,9 @@ import {
 } from './fixtures/copilot-models.ts';
 
 beforeEach((t) => {
-  if ('mock' in t) mockHttp(t, {});
+  if ('mock' in t) {
+    mockHttp(t, {});
+  }
 });
 
 const BASE = 'https://api.enterprise.githubcopilot.com';

@@ -101,11 +101,12 @@ Requires Node 24 or newer.
 ```sh
 npm ci
 npm run format       # apply the TypeScript formatter after editing
-npm run check        # formatting, type checking, release build, and tests
+npm run lint         # mechanical TypeScript style rules
+npm run check        # formatting, lint, type checking, release build, and tests
 git diff --check
 ```
 
-Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Prettier checks the layout; language conventions such as braced control flow and named function declarations are reviewed separately. Keep Harness loader exports and third-party interface shapes as required by their consumers. Regenerate `lib/` with the build rather than formatting it by hand.
+Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Prettier checks layout. ESLint requires braced control flow, prefers `const`, and rejects `var` and explicit `any`. Other conventions, such as meaningful names and when to prefer function declarations, remain part of review. Pull requests to `main` run the same `npm run check` on Node 24. Keep Harness loader exports and third-party interface shapes as required by their consumers. Regenerate `lib/` with the build rather than formatting it by hand.
 
 - `src/host/index.ts`: host plugin entry point. Constructs services and connects them to Harness events.
   - `harness/`: Harness configuration and credential storage, authenticated routes, model preferences and discovery coordination.

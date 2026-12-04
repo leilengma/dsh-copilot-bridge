@@ -22,13 +22,15 @@ export async function selectCopilotAuto(
   const timeout = AbortSignal.timeout(5_000);
   const requestSignal = AbortSignal.any([signal, timeout]);
   const checkSignal = () => {
-    if (signal.aborted)
+    if (signal.aborted) {
       throw new LlmError('Copilot request aborted by caller', 'ABORTED');
-    if (timeout.aborted)
+    }
+    if (timeout.aborted) {
       throw new LlmError(
         'Copilot Auto selection timed out; retry or choose a model manually',
         'TIMEOUT',
       );
+    }
   };
   let response: Response;
   try {
