@@ -1,11 +1,16 @@
 import {ToolCallId} from '@deepseek-ai/dsh-llm';
-import {type FinishReason, type StreamChunk} from '@deepseek-ai/dsh-llm';
+import {
+  type FinishReason,
+  type ReplayEnvelope,
+  type StreamChunk,
+} from '@deepseek-ai/dsh-llm';
 import {
   type AssistantMessage as PiAssistantMessage,
   type AssistantMessageEvent,
 } from '@earendil-works/pi-ai';
 import {emptyUsage, mapUsage} from './usage.ts';
 import {failureOf} from './request-errors.ts';
+import {copilotReplay} from './replay.ts';
 
 /** Maps one pi-ai event stream onto Harness chunks by `contentIndex`. */
 export class ChunkMapper {
@@ -17,6 +22,7 @@ export class ChunkMapper {
     event: AssistantMessageEvent,
     aborted: () => boolean,
     status: () => number | undefined,
+    nanoAiu: number | undefined,
   ): StreamChunk[] {
     switch (event.type) {
       case 'text_start':
@@ -115,7 +121,7 @@ export class ChunkMapper {
       case 'done':
         return [
           {type: 'usage', usage: mapUsage(event.message.usage)},
-          {type: 'finish', ...this.finish(event.message)},
+          {type: 'finish', ...this.finish(event.message, nanoAiu)},
         ];
       case 'error': {
         const failure = failureOf(
@@ -137,12 +143,16 @@ export class ChunkMapper {
     }
   }
 
-  private finish(message: PiAssistantMessage): {
+  private finish(
+    message: PiAssistantMessage,
+    nanoAiu: number | undefined,
+  ): {
     reason: FinishReason;
-    replayState?: {response: unknown};
+    replayState?: ReplayEnvelope;
   } {
+    const replayState = copilotReplay(message, nanoAiu);
     if (message.stopReason === 'length') {
-      return {reason: {kind: 'max-tokens'}, replayState: {response: message}};
+      return {reason: {kind: 'max-tokens'}, replayState};
     }
     if (this.malformedTool) {
       return {
@@ -156,7 +166,7 @@ export class ChunkMapper {
       };
     }
     if (message.stopReason === 'toolUse') {
-      return {reason: {kind: 'tool-calls'}, replayState: {response: message}};
+      return {reason: {kind: 'tool-calls'}, replayState};
     }
     if (this.blocks === 0) {
       return {
@@ -169,6 +179,6 @@ export class ChunkMapper {
         },
       };
     }
-    return {reason: {kind: 'stop'}, replayState: {response: message}};
+    return {reason: {kind: 'stop'}, replayState};
   }
 }

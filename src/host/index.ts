@@ -32,6 +32,7 @@ import {LiveCatalog, selectableCatalog} from './copilot/live-catalog.ts';
 import {BridgeAdapter} from './harness/llmAdapter/bridge-adapter.ts';
 import type {ImageAttachment} from './harness/llmAdapter/transcript.ts';
 import {normalizeEnterpriseDomain} from './copilot/enterprise.ts';
+import {runCreditsProjection} from './harness/run-credits.ts';
 
 export const name = 'copilot-bridge';
 
@@ -176,6 +177,10 @@ export function apply(ctx: Context, config: Config): void {
         `${name}: attachment capabilities lifetime`,
       );
     });
+  });
+
+  ctx.inject(['sessionProjections'], async (projectionCtx) => {
+    await projectionCtx.sessionProjections.register(runCreditsProjection);
   });
 
   // This plugin ships its own Settings page; hide the generated form.

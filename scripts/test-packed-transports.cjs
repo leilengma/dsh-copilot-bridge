@@ -10,6 +10,8 @@ const { createHarnessFixture, BRIDGE } = require('./installed-harness-fixture.cj
 
 const BASE = 'https://api.individual.githubcopilot.com'
 const text = 'packed transport works'
+const creditsKey = 'copilotBridgeRunCredits'
+const billing = { total_nano_aiu: 1_250_000_000 }
 const catalog = { data: [
   ['claude-opus-5.5', '/v1/messages'],
   ['fixture-responses', '/responses'],
@@ -25,7 +27,7 @@ const replies = new Map([
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
     { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
     { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 }, copilot_usage: billing },
     { type: 'message_stop' },
   ]],
   ['/responses', [
@@ -33,11 +35,11 @@ const replies = new Map([
     { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'm2', role: 'assistant', content: [] } },
     { type: 'response.output_text.delta', output_index: 0, delta: text },
     { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'm2', role: 'assistant', content: [{ type: 'output_text', text }] } },
-    { type: 'response.completed', response: { id: 'r1', status: 'completed', usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } } },
+    { type: 'response.completed', response: { id: 'r1', status: 'completed', usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } }, copilot_usage: billing },
   ]],
   ['/chat/completions', [
     { id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'fixture-completions', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] },
-    { id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'fixture-completions', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 } },
+    { id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'fixture-completions', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9, copilot_usage: billing } },
   ]],
 ])
 
@@ -68,8 +70,17 @@ async function main() {
   let h
   try {
     h = await createHarnessFixture({ pluginEntry: process.argv[3], catalog, inference })
-    await h.mount()
-    for (const model of catalog.data) {
+    const { SessionProjectionRegistry } = h.load('dsh-session-projection')
+    const { Session, SessionId } = h.load('dsh-session')
+    const { createAssistantMessage } = h.load('dsh-llm')
+    const projections = new SessionProjectionRegistry(h.ctx)
+    const session = Session.create(SessionId('credits-fixture'))
+    const readCredits = () => projections.snapshot(session).values[creditsKey]
+    const entryId = await h.mount()
+    assert.equal(readCredits(), null, 'the installed projection starts without a reading')
+    assert.ok(!projections.summaryKeys().has(creditsKey))
+    session.append('turn/start', { turn: 1 })
+    for (const [step, model] of catalog.data.entries()) {
       const chunks = []
       for await (const chunk of h.runtime.stream({
         provider: BRIDGE, model: model.id, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
@@ -77,11 +88,22 @@ async function main() {
       assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === text), JSON.stringify(chunks))
       assert.equal(chunks.at(-1).type, 'finish')
       assert.deepEqual(chunks.at(-1).reason, { kind: 'stop' })
-      assert.equal(chunks.at(-1).replayState.response.model, model.id)
+      const replayState = chunks.at(-1).replayState
+      assert.equal(replayState.response.model, model.id)
+      assert.equal(replayState.response.copilotNanoAiu, billing.total_nano_aiu)
+      session.append('assistant/message', { turn: 1, step, stream: [], message: createAssistantMessage({
+        content: [{ type: 'text', text }], source: { provider: BRIDGE, model: model.id, replayState },
+      }) }, { surfaceOp: 'append' })
+      assert.equal(readCredits(), null, 'credit reading must not publish before turn end')
       console.log(`PASS: packed ${model.id} streams through public transport with fixture HTTP`)
     }
     assert.equal(h.requests.length, 5, 'one exchange/discovery plus exactly three inference fixtures')
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    assert.deepEqual(readCredits(), { kind: 'reported', nanoAiu: 3_750_000_000 })
     await h.assertNativeUnchanged()
+    await h.loader.resolve(entryId).fiber.dispose()
+    assert.equal(readCredits(), undefined, 'unload must remove the projection')
+    console.log('PASS: installed projection folds reported credits for a completed run and unloads with the plugin')
   } finally {
     try { await h?.close() } finally { peers.deregister() }
   }

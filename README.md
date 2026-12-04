@@ -64,6 +64,8 @@ Policy sources: Anthropic's [thinking configuration table](https://platform.clau
 
 While signed in, **Account** shows usage directly beneath **Signed in at …**: percentage used, progress and the provider's reset time. Hover or keyboard-focus the percentage for exact used / total credits (or requests on request-based plans). Unlimited and unavailable quotas are labelled rather than displayed as zero.
 
+After an agent run with a bridge model, the chat footer shows **Last run · Copilot credits** beside Harness's context meter. It adds the credits GitHub reported across the run's model steps, including steps after tool calls. The reading is marked **partial** if some usage was missing, and **unavailable** if GitHub reported none. This is separate from the token meter and the account quota; the bridge does not estimate credits from tokens or include calls made through other providers.
+
 Usage refreshes when Account opens or credentials change. The **Refresh usage** icon fetches a fresh snapshot; there is no continuous polling. Harness does not currently expose per-response quota headers to plugins, so usage is not live-updated after every model request.
 
 The authenticated `/api/copilot-bridge/usage` route reads `copilot_internal/user` host-side using the bridge's saved issuer and OAuth credential, shared proxy transport, a 5-second timeout and no redirects. Concurrent reads for the same credential are coalesced, but results are not persistently cached. Only allowlisted display fields reach the browser; credential changes invalidate in-flight results. Usage errors do not prevent signing out or changing settings.

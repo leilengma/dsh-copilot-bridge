@@ -7,6 +7,7 @@ import {BRIDGE_PROVIDER, BRIDGE_RECORD_KEY} from '../shared/contract.ts';
 import {DICTIONARIES, LOCALE_NS, bindLocale, text} from './i18n.ts';
 import {CopilotIcon, CopilotPanel, CopilotShortcut} from './navigation.tsx';
 import {bumpAuthRevision} from './store.ts';
+import {RunCreditsDock} from './run-credits-dock.tsx';
 
 const SECTION_ID = 'copilot-bridge';
 export const inject = ['slots', 'locale', 'remote', 'layout'];
@@ -66,6 +67,13 @@ export function apply(ctx: ClientContext): void {
         locale: LOCALE_NS,
       },
       CopilotIcon,
+    ),
+  );
+
+  ctx.slots.inject('conversation.composer.dock', () =>
+    ctx.slots.register(
+      {name: 'conversation.composer.dock', id: 'copilot-bridge-credits'},
+      RunCreditsDock,
     ),
   );
 

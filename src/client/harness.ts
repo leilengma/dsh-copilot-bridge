@@ -9,6 +9,12 @@
  */
 
 import type {ComponentType} from 'react';
+import type {RUN_CREDITS_KEY, RunCredits} from '../shared/run-credits.ts';
+
+/** Session-bound framework hook supplied by the composer slot. */
+export interface RunCreditsDockProps {
+  useProjection(key: typeof RUN_CREDITS_KEY): RunCredits | null | undefined;
+}
 
 /** Unregister or tear down a client integration. */
 export type Dispose = () => void;
@@ -53,6 +59,13 @@ export interface SlotRegistry {
       readonly inject: () => {readonly onOpen: () => void};
     },
     component: ComponentType<{readonly onOpen: () => void}>,
+  ): Dispose;
+  register(
+    slot: {
+      readonly name: 'conversation.composer.dock';
+      readonly id: string;
+    },
+    component: ComponentType<RunCreditsDockProps>,
   ): Dispose;
   /** Run `register` whenever the named slot becomes available; its disposer runs when the slot goes away. */
   inject(name: string, register: () => Dispose): void;

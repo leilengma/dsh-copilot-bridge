@@ -8,6 +8,7 @@ import type {UsageDisplay} from '../src/client/account-usage.tsx';
 import type {ModelsTable} from '../src/client/hidden-models-card.tsx';
 import type {ModelsDisplay} from '../src/client/models-page.tsx';
 import type {api} from '../src/client/api.ts';
+import type {RunCredits} from '../src/shared/run-credits.ts';
 
 type TableProps = Parameters<typeof ModelsTable>[0];
 
@@ -50,6 +51,13 @@ const compiled = buildSync({
     export const renderUsage = props => renderToStaticMarkup(createElement(UsageDisplay, props))
     export const renderTable = props => renderToStaticMarkup(createElement(ModelsTable, props))
     export const renderModels = props => renderToStaticMarkup(createElement(ModelsDisplay, props))
+    export const renderRunCredits = reading => {
+      const dock = slots.find(({slot}) => slot.name === 'conversation.composer.dock')
+      return dock ? renderToStaticMarkup(createElement(dock.component, {useProjection: key => {
+        if (key !== 'copilotBridgeRunCredits') throw new Error('unexpected projection: ' + key)
+        return reading
+      }})) : ''
+    }
     export const getRevision = authRevision.getSnapshot
     export const subscribeToRevision = authRevision.subscribe
     export const emitRemote = (event, key) => remoteListeners.get(event)?.(key)
@@ -96,6 +104,7 @@ const ui = bundled.exports as {
   dictionaries: Readonly<Record<'en' | 'zh', Readonly<Record<string, string>>>>;
   setLocale: (locale: 'en' | 'zh') => void;
   renderUsage: (props: Parameters<typeof UsageDisplay>[0]) => string;
+  renderRunCredits: (reading?: RunCredits | null) => string;
 };
 
 const status: TableProps['status'] = {
@@ -171,6 +180,44 @@ test('client has no chat command hooks, session dependencies, or composer login 
     ui.registrations.some((slot) => slot.name === 'conversation.input.overlay'),
     false,
   );
+});
+
+test('composer dock displays the last run credit reading without altering the token meter', () => {
+  assert.deepEqual(
+    ui.registrations.find((slot) => slot.name === 'conversation.composer.dock'),
+    {
+      name: 'conversation.composer.dock',
+      id: 'copilot-bridge-credits',
+      key: undefined,
+    },
+  );
+  assert.equal(ui.renderRunCredits(), '');
+  assert.equal(ui.renderRunCredits(null), '');
+  assert.match(
+    ui.renderRunCredits({kind: 'reported', nanoAiu: 0}),
+    /Copilot credits: 0</,
+  );
+  assert.match(
+    ui.renderRunCredits({kind: 'reported', nanoAiu: 1}),
+    /Copilot credits: 0\.000000001</,
+  );
+  assert.match(
+    ui.renderRunCredits({kind: 'partial', nanoAiu: 2_500_000_000}),
+    /Copilot credits: 2\.5 \(partial\)/,
+  );
+  assert.match(
+    ui.renderRunCredits({kind: 'unavailable'}),
+    /Copilot credits unavailable/,
+  );
+  ui.setLocale('zh');
+  try {
+    assert.match(
+      ui.renderRunCredits({kind: 'partial', nanoAiu: 2_500_000_000}),
+      /Copilot 积分：2\.5（部分）/,
+    );
+  } finally {
+    ui.setLocale('en');
+  }
 });
 
 test('client config belongs to its installed bundle so the host uses package artwork, not an official-item fallback', () => {

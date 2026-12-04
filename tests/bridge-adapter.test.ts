@@ -773,6 +773,54 @@ test('input modalities: image only for vision models with an image loader, never
 });
 
 // --- wire requests ---------------------------------------------------------------
+test('keeps Copilot-reported credits separate from token usage on all three streaming protocols', async (t) => {
+  const billing = {total_nano_aiu: 3_250_000_000, irrelevant: 'not persisted'};
+  fakeFetch(
+    t,
+    sse(
+      responsesText('ok').map((event) =>
+        event.type === 'response.completed'
+          ? {...event, copilot_usage: billing}
+          : event,
+      ),
+    ),
+    sse(
+      anthropicText('ok').map((event) =>
+        event.type === 'message_delta'
+          ? {...event, copilot_usage: billing}
+          : event,
+      ),
+    ),
+    sse(
+      completionsText('gemini-3-pro', 'ok').map((event) =>
+        event.usage
+          ? {...event, usage: {...event.usage, copilot_usage: billing}}
+          : event,
+      ),
+      true,
+    ),
+  );
+  const {instance} = adapter();
+  for (const model of ['mai-code-2', 'claude-sonnet-5', 'gemini-3-pro']) {
+    const chunks = await collect(instance.stream(request(model)));
+    const finish = chunks.at(-1);
+    assert.equal(finish?.type, 'finish');
+    assert.deepEqual(finish.reason, {kind: 'stop'});
+    const response = finish.replayState?.response;
+    assert.ok(
+      typeof response === 'object' &&
+        response !== null &&
+        'copilotNanoAiu' in response,
+    );
+    assert.equal(response.copilotNanoAiu, 3_250_000_000);
+    assert.doesNotMatch(JSON.stringify(chunks), /irrelevant|not persisted/);
+    assert.doesNotMatch(
+      JSON.stringify(chunks.find(({type}) => type === 'usage')),
+      /copilot|3250000000/,
+    );
+  }
+});
+
 test('mai-code-2 streams over the Responses endpoint with Copilot auth, attribution and exact model ID', async (t) => {
   const http = fakeFetch(t, sse(responsesText('Hi!')));
   const {instance} = adapter();

@@ -7,6 +7,7 @@ import {
   type AccessTokenManager,
 } from '../../auth/access-token.ts';
 import {type SupportedCatalogModel} from '../../copilot/live-catalog.ts';
+import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
 import {COPILOT_AUTO_API_VERSION} from '../../copilot/copilot-headers.ts';
 import {
   type SelectableModel,
@@ -160,6 +161,7 @@ export async function* streamCall(
       ? AbortSignal.any([options.signal, consumer.signal])
       : consumer.signal;
     const mapper = new ChunkMapper();
+    let nanoAiu: number | undefined;
     let emitted = false;
     let retry = false;
     try {
@@ -171,6 +173,10 @@ export async function* streamCall(
           signal,
           fetch,
           maxRetries: 0,
+          onProviderStreamEvent(event) {
+            // Some protocols send cumulative snapshots; keep the latest reported total.
+            nanoAiu = copilotNanoAiu(model.protocol, event) ?? nanoAiu;
+          },
           // Attribution goes last so no transport default can override it.
           headers: {
             ...(routing === undefined
@@ -206,6 +212,7 @@ export async function* streamCall(
           event,
           () => options.signal?.aborted === true,
           () => status,
+          nanoAiu,
         )) {
           emitted = true;
           yield chunk;

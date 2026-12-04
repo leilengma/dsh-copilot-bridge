@@ -30,6 +30,9 @@ const EN = {
   pendingHint:
     'This page updates automatically after authorization. You never need to paste a token here.',
   signedInAt: 'Signed in at {host}.',
+  runCredits: 'Last run · Copilot credits: {amount}',
+  runCreditsPartial: 'Last run · Copilot credits: {amount} (partial)',
+  runCreditsUnavailable: 'Last run · Copilot credits unavailable',
   usageTitle: 'Account usage',
   usageCredits: 'Credits',
   usageRequests: 'Premium requests',
@@ -153,6 +156,9 @@ const ZH: Dictionary = {
   copied: '已复制',
   pendingHint: '完成授权后本页会自动更新；无需在此粘贴任何 token。',
   signedInAt: '已在 {host} 登录。',
+  runCredits: '上次运行 · Copilot 积分：{amount}',
+  runCreditsPartial: '上次运行 · Copilot 积分：{amount}（部分）',
+  runCreditsUnavailable: '上次运行 · Copilot 积分不可用',
   usageTitle: '账号用量',
   usageCredits: '积分',
   usageRequests: '高级请求',
@@ -258,12 +264,16 @@ export function bindLocale(locale: LocaleRuntime): void {
   runtime = locale;
 }
 
+export function activeLocale(): 'en' | 'zh' {
+  return runtime?.getSnapshot().active === 'zh' ? 'zh' : 'en';
+}
+
 /** Localized text with `{name}` placeholders filled; unknown locales fall back to English. */
 export function text(
   key: TextKey,
   params?: Readonly<Record<string, string | number>>,
 ): string {
-  const template = (runtime?.getSnapshot().active === 'zh' ? ZH : EN)[key];
+  const template = DICTIONARIES[activeLocale()][key];
   if (params === undefined) {
     return template;
   }

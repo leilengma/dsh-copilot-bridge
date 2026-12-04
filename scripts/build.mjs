@@ -21,8 +21,8 @@ const host = await build({
   format: 'esm',
   target: 'node22',
   // Bundle only reachable SDK code, not pi-ai's full install-time dependency tree.
-  // Harness modules keep host identity; undici stays external for proxy support.
-  external: ['@deepseek-ai/*', 'undici'],
+  // Keep Harness module identity and use installed undici and projection schemas.
+  external: ['@deepseek-ai/*', 'undici', 'zod'],
   banner: { js: "import { createRequire as __bridgeCreateRequire } from 'node:module'; const require = __bridgeCreateRequire(import.meta.url);" },
   define,
   logLevel: 'warning',
