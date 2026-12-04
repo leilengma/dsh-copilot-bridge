@@ -107,7 +107,12 @@ git diff --check
 
 Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Prettier checks the layout; language conventions such as braced control flow and named function declarations are reviewed separately. Keep Harness loader exports and third-party interface shapes as required by their consumers. Regenerate `lib/` with the build rather than formatting it by hand.
 
-- `src/host/`: device flow, bridge-owned credentials, in-memory access-token lifecycle, live discovery, the dedicated LLM adapter, authenticated `/api/copilot-bridge/*` routes and config writes.
+- `src/host/index.ts`: host plugin entry point. Constructs services and connects them to Harness events.
+  - `harness/`: Harness configuration and credential storage, authenticated routes, model preferences and discovery coordination.
+  - `harness/llmAdapter/`: start in `bridge-adapter.ts` for model lookup and call preparation. Follow `stream-call.ts` for a prepared request’s retry and cancellation lifecycle, `transcript.ts` for Harness → pi-ai input, and `chunk-mapper.ts` for pi-ai → Harness output.
+  - `copilot/`: GitHub device-flow requests, Copilot HTTP transport, the live model catalog, usage, metadata and managed settings.
+  - `auth/`: account and login lifecycle, polling and cancellation policy, and in-memory access-token exchange and refresh.
+  - `internal/`: host-only subscription helper shared by auth and catalog discovery.
 - `src/client/`: sidebar Account/Models view and installed-plugin shortcut, localized device-code sign-in, bridge ownership/migration guidance, refresh/retry, disabled rows and immediate-save visibility/pin controls.
 - `src/shared/contract.ts`: safe request/response types shared by the host and client. `GET /api/copilot-bridge/models` and `POST /api/copilot-bridge/models/refresh` return management rows, including hidden and disabled models, plus `state: loading | ready | error` and an optional last error. They never expose credential payloads or raw Copilot responses.
 - Discovery feeds the bridge picker, resolution and per-model transport selection from one snapshot. Transports use the public `@earendil-works/pi-ai` exports; the Harness-facing route remains `copilot-bridge`.

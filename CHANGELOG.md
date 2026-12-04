@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Model discovery can retry after token lookup throws synchronously instead of repeatedly returning the same failed request.
+
+### Changed
+
+- Separate host sign-in, token refresh, catalog discovery, and model preferences into services with explicit lifecycles. Group host code by authentication, Copilot APIs, and Harness integration.
+- Split the Harness LLM adapter into modules for model preparation, transcript conversion, stream execution, and output mapping. Streaming cancellation and the rule to retry a 401 only before the first chunk remain unchanged.
+
 ## 1.1.0
 
 ### Added
