@@ -1,8 +1,7 @@
-import type {CredentialProvider} from '@deepseek-ai/dsh-credentials';
+import type {CopilotAccount} from '../auth/account.ts';
 import {attributionHeaders} from '@deepseek-ai/dsh-llm';
-import {allowedBaseUrl, type AccessToken} from './access-token.ts';
-import type {CopilotModel, ModelPrices} from '../shared/contract.ts';
-import {readBridgeAccount} from './bridge-credentials.ts';
+import {allowedBaseUrl, type AccessToken} from '../auth/access-token.ts';
+import type {CopilotModel, ModelPrices} from '../../shared/contract.ts';
 import {githubFetch} from './transport.ts';
 import {COPILOT_EDITOR_HEADERS} from './copilot-headers.ts';
 import {asJsonObject} from './json-object.ts';
@@ -146,9 +145,7 @@ export type CopilotAccessToken = Pick<AccessToken, 'token' | 'expiresAt'> &
  * Signed-in state and Enterprise host come from `copilot-bridge/github`.
  */
 export function createCopilotMetadata(deps: {
-  readonly credentials: () =>
-    | Pick<CredentialProvider, 'readRecord'>
-    | undefined;
+  readonly readAccount: () => Promise<CopilotAccount | undefined>;
   /** Current access token, or undefined while none is available. Without it, metadata is empty. */
   readonly accessToken?: () => Promise<CopilotAccessToken | undefined>;
   readonly fetch?: typeof githubFetch;
@@ -167,7 +164,7 @@ export function createCopilotMetadata(deps: {
     | undefined;
   return async () => {
     try {
-      const account = await readBridgeAccount(deps.credentials());
+      const account = await deps.readAccount();
       const access =
         account === undefined ? undefined : await deps.accessToken?.();
       const expires = number(access?.expiresAt);

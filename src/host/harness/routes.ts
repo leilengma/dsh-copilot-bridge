@@ -4,13 +4,13 @@ import {
   type ApiEnvelope,
   type EnterpriseUrlRequest,
   type CopilotUsage,
-} from '../shared/contract.ts';
-import type {AuthController} from './auth-controller.ts';
+} from '../../shared/contract.ts';
+import type {AuthController} from '../auth/auth-controller.ts';
 import {InvalidHiddenModelsError} from './hidden-models.ts';
 import {InvalidPinnedModelsError} from './pinned-models.ts';
 import {modelCatalog} from './model-catalog.ts';
-import type {CopilotMetadata} from './copilot-metadata.ts';
-import type {LiveCatalog} from './live-catalog.ts';
+import type {CopilotMetadata} from '../copilot/copilot-metadata.ts';
+import type {LiveCatalog} from '../copilot/live-catalog.ts';
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -59,7 +59,7 @@ async function readEnterpriseUrlRequest(request: Request): Promise<string> {
 /** Registered exclusively on the authenticated connection.fetch channel. */
 export function authRoutes(
   auth: AuthController,
-  catalog?: LiveCatalog,
+  catalog?: Pick<LiveCatalog, 'refresh' | 'snapshot' | 'state'>,
   metadata?: () => Promise<ReadonlyMap<string, CopilotMetadata>>,
   usage: () => Promise<CopilotUsage> = async () => ({state: 'unavailable'}),
   vision: () => boolean = () => true,

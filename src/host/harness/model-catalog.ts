@@ -1,10 +1,10 @@
-import type {CopilotMetadata} from './copilot-metadata.ts';
-import {selectableCatalog, type LiveCatalog} from './live-catalog.ts';
+import type {CopilotMetadata} from '../copilot/copilot-metadata.ts';
+import {selectableCatalog, type LiveCatalog} from '../copilot/live-catalog.ts';
 import type {
   AuthStatus,
   CopilotModel,
   ModelCatalog,
-} from '../shared/contract.ts';
+} from '../../shared/contract.ts';
 import {pinnedFirst} from './pinned-models.ts';
 
 /** Management rows come from the same snapshot as the picker, including disabled and hidden models. */

@@ -9,7 +9,8 @@ import type {
   ModelProtocol,
   ModelDisabledReason,
   CatalogState as ModelCatalogState,
-} from '../shared/contract.ts';
+} from '../../shared/contract.ts';
+import {ListenerSet} from '../internal/listener-set.ts';
 import {githubFetch} from './transport.ts';
 import {
   COPILOT_AUTO_API_VERSION,
@@ -205,29 +206,7 @@ export type CatalogState =
   | {readonly status: Exclude<ModelCatalogState, 'error'>}
   | {readonly status: 'error'; readonly error: string};
 
-/** Access-token and networking dependencies for catalog discovery. */
-export interface LiveCatalogDeps {
-  readonly token: () => Promise<CatalogToken>;
-  readonly fetch?: (url: string, init?: RequestInit) => Promise<Response>;
-  readonly logger: {warn(message: string): void};
-  readonly timeoutMs?: number;
-}
-
-/** Shared discovery, snapshot, and invalidation operations for one plugin mount. */
-export interface LiveCatalog {
-  /** Start (or join) a discovery and resolve with its snapshot. */
-  refresh(): Promise<CatalogSnapshot>;
-  /** Await in-flight discovery; trigger one while unknown; else the current snapshot. */
-  ready(): Promise<CatalogSnapshot>;
-  /** Last good snapshot, or `undefined` while unknown. */
-  snapshot(): CatalogSnapshot | undefined;
-  state(): CatalogState;
-  /** Sign-out / host switch: drop the snapshot and abort + discard in-flight discovery. */
-  reset(): void;
-  onChange(listener: () => void): () => void;
-  dispose(): void;
-}
-
+const DISCOVERY_TIMEOUT_MS = 15_000;
 const COPILOT_HEADERS = {
   Accept: 'application/json',
   'user-agent': COPILOT_USER_AGENT,
@@ -253,46 +232,47 @@ function modelsUrl(baseUrl: string): string {
 }
 
 /** Single-flight, generation-tagged live catalog; no static fallback ever. */
-export function createLiveCatalog(deps: LiveCatalogDeps): LiveCatalog {
-  const fetch = deps.fetch ?? githubFetch;
-  const timeoutMs = deps.timeoutMs ?? 15_000;
-  const listeners = new Set<() => void>();
-  let current: CatalogSnapshot | undefined;
-  let status: CatalogState = {status: 'loading'};
-  let inFlight:
+export class LiveCatalog {
+  private readonly token: () => Promise<CatalogToken>;
+  private readonly logger: {warn(message: string): void};
+  private readonly changeListeners: ListenerSet;
+  private current: CatalogSnapshot | undefined;
+  private status: CatalogState = {status: 'loading'};
+  private inFlight:
     | {
         readonly promise: Promise<CatalogSnapshot>;
         readonly abort: AbortController;
       }
     | undefined;
-  let epoch = 0;
-  let disposed = false;
+  private epoch = 0;
+  private disposed = false;
 
-  const emit = () => {
-    for (const listener of [...listeners]) {
-      try {
-        listener();
-      } catch {
-        deps.logger.warn('Copilot catalog listener failed');
-      }
-    }
-  };
+  constructor(
+    token: () => Promise<CatalogToken>,
+    logger: {warn(message: string): void},
+  ) {
+    this.token = token;
+    this.logger = logger;
+    this.changeListeners = new ListenerSet(() =>
+      logger.warn('Copilot catalog listener failed'),
+    );
+  }
 
-  async function discover(
+  private async discover(
     abort: AbortController,
     started: number,
   ): Promise<CatalogSnapshot> {
     const live = () => {
-      if (started !== epoch) {
+      if (started !== this.epoch) {
         throw cancelled();
       }
     };
     try {
-      let access = await deps.token();
+      let access = await this.token();
       for (;;) {
         live();
         const url = modelsUrl(access.baseUrl);
-        const response = await fetch(url, {
+        const response = await githubFetch(url, {
           headers: {
             ...COPILOT_HEADERS,
             Authorization: `Bearer ${access.token}`,
@@ -301,7 +281,7 @@ export function createLiveCatalog(deps: LiveCatalogDeps): LiveCatalog {
           redirect: 'error',
           signal: AbortSignal.any([
             abort.signal,
-            AbortSignal.timeout(timeoutMs),
+            AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
           ]),
         });
         live();
@@ -313,7 +293,7 @@ export function createLiveCatalog(deps: LiveCatalogDeps): LiveCatalog {
         const payload: unknown = await response.json().catch(() => undefined);
         live();
         const models = projectCatalog(payload);
-        const latest = await deps.token();
+        const latest = await this.token();
         live();
         // A refresh may have joined this discovery while its old response was pending.
         if (latest.generation !== access.generation) {
@@ -324,13 +304,13 @@ export function createLiveCatalog(deps: LiveCatalogDeps): LiveCatalog {
           generation: access.generation,
           models,
         };
-        current = snapshot;
-        status = {status: 'ready'};
-        emit();
+        this.current = snapshot;
+        this.status = {status: 'ready'};
+        this.changeListeners.emit();
         return snapshot;
       }
     } catch (error) {
-      if (started !== epoch) {
+      if (started !== this.epoch) {
         throw cancelled();
       }
       // A matching prefix does not make a foreign error safe: transports may echo credentials.
@@ -338,84 +318,76 @@ export function createLiveCatalog(deps: LiveCatalogDeps): LiveCatalog {
         error instanceof CatalogError
           ? error.message
           : 'Copilot model discovery failed';
-      deps.logger.warn(message);
-      status = {status: 'error', error: message};
-      emit();
+      this.logger.warn(message);
+      this.status = {status: 'error', error: message};
+      this.changeListeners.emit();
       throw new Error(message);
-    } finally {
-      if (inFlight?.abort === abort) {
-        inFlight = undefined;
-      }
     }
   }
 
-  function refresh(): Promise<CatalogSnapshot> {
-    if (disposed) {
+  /** Start or join discovery. Unlike ready(), report failure even with a cached snapshot. */
+  refresh(): Promise<CatalogSnapshot> {
+    if (this.disposed) {
       return Promise.reject(new Error('Copilot model catalog is disposed'));
     }
-    if (inFlight) {
-      return inFlight.promise;
+    if (this.inFlight) {
+      return this.inFlight.promise;
     }
     const abort = new AbortController();
-    const previous = status;
-    status = {status: 'loading'};
-    const promise = discover(abort, epoch);
-    inFlight = {promise, abort};
+    const previous = this.status;
+    this.status = {status: 'loading'};
+    const promise = this.discover(abort, this.epoch).finally(() => {
+      if (this.inFlight?.abort === abort) this.inFlight = undefined;
+    });
+    this.inFlight = {promise, abort};
     if (previous.status !== 'loading') {
-      emit();
+      this.changeListeners.emit();
     }
     return promise;
   }
 
-  function reset(): void {
-    epoch++;
-    inFlight?.abort.abort(cancelled());
-    inFlight = undefined;
-    const changed = current !== undefined || status.status !== 'loading';
-    current = undefined;
-    status = {status: 'loading'};
-    if (changed) {
-      emit();
+  /** Join in-flight discovery, falling back only to a snapshot from this account. */
+  async ready(): Promise<CatalogSnapshot> {
+    const started = this.epoch;
+    if (!this.inFlight && this.current) return this.current;
+    try {
+      const snapshot = await this.refresh();
+      if (started !== this.epoch) throw cancelled();
+      return snapshot;
+    } catch (error) {
+      // A failed refresh is non-destructive only within the same account/host epoch.
+      if (started !== this.epoch) throw cancelled();
+      if (this.current) return this.current;
+      throw error;
     }
   }
 
-  return {
-    refresh,
-    async ready() {
-      const started = epoch;
-      if (!inFlight && current) {
-        return current;
-      }
-      try {
-        const snapshot = await refresh();
-        if (started !== epoch) {
-          throw cancelled();
-        }
-        return snapshot;
-      } catch (error) {
-        // A failed refresh is non-destructive only within the same account/host epoch.
-        if (started !== epoch) {
-          throw cancelled();
-        }
-        if (current) {
-          return current;
-        }
-        throw error;
-      }
-    },
-    snapshot: () => current,
-    state: () => status,
-    reset,
-    onChange(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    dispose() {
-      listeners.clear();
-      reset();
-      disposed = true;
-    },
-  };
+  snapshot(): CatalogSnapshot | undefined {
+    return this.current;
+  }
+
+  state(): CatalogState {
+    return this.status;
+  }
+
+  reset(): void {
+    this.epoch++;
+    this.inFlight?.abort.abort(cancelled());
+    this.inFlight = undefined;
+    const changed =
+      this.current !== undefined || this.status.status !== 'loading';
+    this.current = undefined;
+    this.status = {status: 'loading'};
+    if (changed) this.changeListeners.emit();
+  }
+
+  onChange(listener: () => void): () => void {
+    return this.changeListeners.subscribe(listener);
+  }
+
+  dispose(): void {
+    this.changeListeners.clear();
+    this.reset();
+    this.disposed = true;
+  }
 }

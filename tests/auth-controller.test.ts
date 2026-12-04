@@ -1,21 +1,22 @@
+import type {CopilotAccount} from '../src/host/auth/account.ts';
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
+import {mockHttp} from './helpers/http.ts';
 import {
   credentialKey,
   type CredentialKey,
   type CredentialRecord,
 } from '@deepseek-ai/dsh-credentials';
 import {
-  createAuthController,
-  type AuthControllerDeps,
-  type BridgeConfig,
-} from '../src/host/auth-controller.ts';
-import type {
-  BridgeAccount,
-  CredentialStore,
-} from '../src/host/bridge-credentials.ts';
-import type {DeviceAuthorization, PollResult} from '../src/host/device-flow.ts';
-import {authRoutes} from '../src/host/routes.ts';
+  AuthController,
+  type EnterpriseConfig,
+} from '../src/host/auth/auth-controller.ts';
+import type {CredentialStore} from '../src/host/harness/bridge-credentials.ts';
+import {authRoutes} from '../src/host/harness/routes.ts';
+import {
+  ModelPreferences,
+  type ModelPreferenceStore,
+} from '../src/host/harness/model-preferences.ts';
 
 const BRIDGE = credentialKey('copilot-bridge', 'github');
 const NATIVE = credentialKey('llm-pi-ai', 'github-copilot');
@@ -52,7 +53,7 @@ class FakeCredentials implements CredentialStore {
 }
 
 /** Mirrors the Host wiring: the saved value is the `https://<host>/` form, or absent. */
-class FakeConfig implements BridgeConfig {
+class FakeConfig implements EnterpriseConfig, ModelPreferenceStore {
   value = '';
   hidden: string[] | undefined;
   pinned: string[] | undefined;
@@ -88,24 +89,28 @@ interface Harness {
   readonly credentials: FakeCredentials;
   readonly config: FakeConfig;
   readonly started: Array<string | undefined>;
-  readonly polls: PollResult[];
+  readonly polls: Array<{access_token: string} | {error: string}>;
   readonly warnings: string[];
-  readonly signedIn: BridgeAccount[];
-  readonly timerDelays: number[];
+  readonly signedIn: CopilotAccount[];
+  pollCount: number;
   signedOut: number;
   /** Catalog ids the controller sees; undefined while unknown. */
   catalog: readonly string[] | undefined;
   /** Run the pending poll timer and let its async work settle. */
-  tick(): Promise<void>;
-  readonly controller: ReturnType<typeof createAuthController>;
+  tick(ms?: number): Promise<void>;
+  readonly controller: AuthController;
 }
 
 function harness(
-  options: {startDeviceFlow?: AuthControllerDeps['startDeviceFlow']} = {},
+  t: TestContext,
+  options: {
+    authorize?: (signal: AbortSignal | undefined) => Promise<Response>;
+    poll?: () => Response;
+  } = {},
 ): Harness {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 0});
   const credentials = new FakeCredentials();
   const config = new FakeConfig();
-  let timer: (() => void) | undefined;
   const h: Harness = {
     credentials,
     config,
@@ -113,67 +118,66 @@ function harness(
     polls: [],
     warnings: [],
     signedIn: [],
-    timerDelays: [],
+    pollCount: 0,
     signedOut: 0,
     catalog: undefined,
-    controller: createAuthController({
-      credentials: () => credentials,
+    controller: new AuthController(
+      () => credentials,
       config,
-      catalogIds: async () => h.catalog,
-      onSignedIn: (account) => {
-        h.signedIn.push(account);
-      },
-      onSignedOut: () => {
-        h.signedOut++;
-      },
-      async startDeviceFlow(domain, signal): Promise<DeviceAuthorization> {
-        h.started.push(domain);
-        if (options.startDeviceFlow) {
-          return options.startDeviceFlow(domain, signal);
-        }
-        const host = domain ?? 'github.com';
-        return {
-          domain: host,
-          deviceCode: 'dev',
-          userCode: 'ABCD-1234',
-          verificationUri: `https://${host}/login/device`,
-          interval: 5,
-          expiresIn: 900,
-        };
-      },
-      async pollDeviceFlow() {
-        return h.polls.shift() ?? {state: 'retry'};
-      },
-      logger: {
+      new ModelPreferences(config, () => h.catalog, {
+        warn: (message) => h.warnings.push(message),
+      }),
+      {
         info() {},
         warn(message) {
           h.warnings.push(message);
         },
         error() {},
       },
-      now: () => 0,
-      setTimer: (callback, ms) => {
-        h.timerDelays.push(ms);
-        timer = callback;
-        return 1;
+      {
+        onSignedIn: (account) => {
+          h.signedIn.push(account);
+        },
+        onSignedOut: () => {
+          h.signedOut++;
+        },
       },
-      clearTimer: () => {
-        timer = undefined;
-      },
-    }),
-    async tick() {
-      const run = timer;
-      timer = undefined;
-      run?.();
+    ),
+    async tick(ms = 5000) {
+      t.mock.timers.tick(ms);
       await new Promise((resolve) => setImmediate(resolve));
     },
   };
+  const routes: Parameters<typeof mockHttp>[1] = {};
+  for (const host of ['github.com', 'octocorp.ghe.com']) {
+    routes[`https://${host}/login/device/code`] = (_, init) => {
+      h.started.push(host);
+      return (
+        options.authorize?.(init?.signal ?? undefined) ??
+        Response.json({
+          device_code: 'dev',
+          user_code: 'ABCD-1234',
+          verification_uri: `https://${host}/login/device`,
+          expires_in: 900,
+          interval: 5,
+        })
+      );
+    };
+    routes[`https://${host}/login/oauth/access_token`] = () => {
+      h.pollCount++;
+      return (
+        options.poll?.() ??
+        Response.json(h.polls.shift() ?? {error: 'authorization_pending'})
+      );
+    };
+  }
+  mockHttp(t, routes);
   return h;
 }
 
 async function signIn(h: Harness, token = 'ghu_new'): Promise<void> {
   await h.controller.login();
-  h.polls.push({state: 'done', token});
+  h.polls.push({access_token: token});
   await h.tick();
 }
 
@@ -181,8 +185,8 @@ function signedInAs(h: Harness, payload: object) {
   return h.credentials.records.set(BRIDGE, {kind: 'grant', payload});
 }
 
-test('sign-in writes only copilot-bridge/github and never touches the native pi-ai record', async () => {
-  const h = harness();
+test('sign-in writes only copilot-bridge/github and never touches the native pi-ai record', async (t) => {
+  const h = harness(t);
   h.credentials.records.set(NATIVE, nativeRecord);
   await signIn(h, 'ghu_bridge');
   assert.deepEqual(h.credentials.records.get(BRIDGE), {
@@ -201,16 +205,16 @@ test('sign-in writes only copilot-bridge/github and never touches the native pi-
   );
 });
 
-test('a native credential alone does not sign the bridge in', async () => {
-  const h = harness();
+test('a native credential alone does not sign the bridge in', async (t) => {
+  const h = harness(t);
   h.credentials.records.set(NATIVE, nativeRecord);
   const status = await h.controller.status();
   assert.equal(status.authenticated, false);
   assert.equal(status.provider, 'copilot-bridge');
 });
 
-test('completed sign-in unsets hidden models and notifies the host with the account', async () => {
-  const h = harness();
+test('completed sign-in unsets hidden models and notifies the host with the account', async (t) => {
+  const h = harness(t);
   h.config.hidden = ['a'];
   await signIn(h, 'ghu_x');
   assert.equal(h.config.hidden, undefined);
@@ -218,8 +222,8 @@ test('completed sign-in unsets hidden models and notifies the host with the acco
   assert.equal((await h.controller.status()).state, 'authenticated');
 });
 
-test('sign-out deletes the bridge record, unsets hidden models, keeps enterpriseUrl, and notifies the host', async () => {
-  const h = harness();
+test('sign-out deletes the bridge record, unsets hidden models, keeps enterpriseUrl, and notifies the host', async (t) => {
+  const h = harness(t);
   await h.controller.setEnterpriseUrl('octocorp.ghe.com');
   await signIn(h);
   h.config.hidden = ['a'];
@@ -232,68 +236,109 @@ test('sign-out deletes the bridge record, unsets hidden models, keeps enterprise
   assert.equal(h.signedOut, 1);
 });
 
-test('sign-out unsets hidden models even without a credential', async () => {
-  const h = harness();
+test('sign-out unsets hidden models even without a credential', async (t) => {
+  const h = harness(t);
   h.config.hidden = ['a'];
   const status = await h.controller.logout();
   assert.equal(h.config.hidden, undefined);
   assert.equal(status.hiddenModels, undefined);
 });
 
-test('hidden-model reset and host hook failures do not fail sign-in or logout', async () => {
-  const h = harness();
-  const failing = createAuthController({
-    credentials: () => h.credentials,
-    config: h.config,
-    onSignedIn: () => {
-      throw new Error('hook failed');
-    },
-    onSignedOut: async () => {
-      throw new Error('hook failed');
-    },
-    async startDeviceFlow() {
-      return {
-        domain: 'github.com',
-        deviceCode: 'd',
-        userCode: 'u',
-        verificationUri: 'https://github.com/login/device',
-        interval: 5,
-        expiresIn: 900,
-      };
-    },
-    async pollDeviceFlow() {
-      return {state: 'done', token: 'ghu_x'};
-    },
-    logger: {
+test('hidden-model reset and host hook failures do not fail sign-in or logout', async (t) => {
+  const h = harness(t);
+  const failing = new AuthController(
+    () => h.credentials,
+    h.config,
+    new ModelPreferences(h.config, () => h.catalog, {
+      warn: (message) => h.warnings.push(message),
+    }),
+    {
       info() {},
       warn(message) {
         h.warnings.push(message);
       },
       error() {},
     },
-    now: () => 0,
-    setTimer: (callback) => {
-      void Promise.resolve().then(callback);
-      return 1;
+    {
+      onSignedIn: () => {
+        throw new Error('hook failed');
+      },
+      onSignedOut: async () => {
+        throw new Error('hook failed');
+      },
     },
-    clearTimer: () => {},
-  });
+  );
   h.config.hidden = ['a'];
   h.config.failHiddenWrite = true;
   await failing.login();
-  await new Promise((resolve) => setImmediate(resolve));
+  h.polls.push({access_token: 'ghu_x'});
+  await h.tick();
   assert.equal((await failing.status()).authenticated, true);
   assert.equal((await failing.logout()).authenticated, false);
   assert.match(h.warnings.join('\n'), /hook failed/);
 });
 
-test('a credential write failure ends the flow in error without notifying sign-in', async () => {
-  const h = harness();
+test('slow-down adds five seconds for this login only; retry keeps that interval', async (t) => {
+  const h = harness(t);
+  await h.controller.login();
+  h.polls.push({error: 'slow_down'}, {error: 'authorization_pending'});
+  await h.tick();
+  await h.tick(9999);
+  assert.equal(h.pollCount, 1);
+  await h.tick(1);
+  await h.tick(9999);
+  assert.equal(h.pollCount, 2);
+  await h.tick(1);
+  assert.equal(h.pollCount, 3);
+  h.controller.cancelLogin();
+  await h.controller.login();
+  await h.tick();
+  assert.equal(h.pollCount, 4);
+  h.controller.dispose();
+});
+
+test('a network failure retries without exposing the transport error', async (t) => {
+  const h = harness(t, {
+    poll: () => {
+      throw new Error('test-device-secret');
+    },
+  });
+  await h.controller.login();
+  await h.tick();
+  const status = await h.controller.status();
+  assert.equal(status.state, 'pending');
+  assert.doesNotMatch(JSON.stringify(status), /test-device-secret/);
+  await h.tick();
+  assert.equal(h.pollCount, 2);
+});
+
+test('an unusable token response ends the attempt without exposing the parsing error', async (t) => {
+  const h = harness(t, {poll: () => Response.json(null)});
+  await h.controller.login();
+  await h.tick();
+  assert.equal(
+    (await h.controller.status()).message,
+    'GitHub device polling failed.',
+  );
+  await h.tick();
+  assert.equal(h.pollCount, 1);
+});
+
+test('serializing a pending controller does not disclose the sign-in code', async (t) => {
+  const h = harness(t);
+  const status = await h.controller.login();
+  assert.ok(status.userCode);
+  assert.ok(!JSON.stringify(h.controller).includes(status.userCode));
+  h.controller.dispose();
+});
+
+test('a credential write failure ends the flow in error without notifying sign-in', async (t) => {
+  const h = harness(t);
   await h.controller.login();
   h.credentials.modifyRecord = async () => {
     throw new Error('credential storage failed');
   };
-  h.polls.push({state: 'done', token: 'ghu_new'});
+  h.polls.push({access_token: 'ghu_new'});
   await h.tick();
   const status = await h.controller.status();
   assert.equal(status.authenticated, false);
@@ -301,21 +346,21 @@ test('a credential write failure ends the flow in error without notifying sign-i
   assert.deepEqual(h.signedIn, []);
 });
 
-test('an already-authenticated login answers status without restarting OAuth', async () => {
-  const h = harness();
+test('an already-authenticated login answers status without restarting OAuth', async (t) => {
+  const h = harness(t);
   signedInAs(h, {token: 'ghu_test'});
   assert.equal((await h.controller.login()).authenticated, true);
   assert.deepEqual(h.started, []);
 });
 
-test('a malformed bridge record reads as signed out', async () => {
-  const h = harness();
+test('a malformed bridge record reads as signed out', async (t) => {
+  const h = harness(t);
   signedInAs(h, {refresh: 'ghu_old_format'});
   assert.equal((await h.controller.status()).authenticated, false);
 });
 
-test('status lists the catalog and saved hidden ids, sorted, only when signed in', async () => {
-  const h = harness();
+test('status lists the catalog and saved hidden ids, sorted, only when signed in', async (t) => {
+  const h = harness(t);
   h.catalog = ['z-model', 'a-model'];
   h.config.hidden = ['z-model', 'z-model', 'gone'];
   assert.equal((await h.controller.status()).availableModels, undefined);
@@ -350,8 +395,8 @@ async function postHidden(h: Harness, body: unknown, raw = false) {
   );
 }
 
-test('hidden-models route rejects malformed bodies and ids outside a known catalog without saving', async () => {
-  const h = harness();
+test('hidden-models route rejects malformed bodies and ids outside a known catalog without saving', async (t) => {
+  const h = harness(t);
   signedInAs(h, {token: 'ghu_test'});
   h.catalog = ['a', 'b'];
   for (const body of [
@@ -371,8 +416,8 @@ test('hidden-models route rejects malformed bodies and ids outside a known catal
   assert.equal((await postHidden(h, '{', true)).status, 400);
 });
 
-test('hidden-models route refuses a read-only profile without changing its saved selection', async () => {
-  const h = harness();
+test('hidden-models route refuses a read-only profile without changing its saved selection', async (t) => {
+  const h = harness(t);
   signedInAs(h, {token: 'ghu_test'});
   h.config.hidden = ['a'];
   h.config.canWrite = false;
@@ -382,8 +427,8 @@ test('hidden-models route refuses a read-only profile without changing its saved
   assert.deepEqual(h.config.hidden, ['a']);
 });
 
-test('hidden-models route deduplicates, hides all, and unsets the key on an empty list', async () => {
-  const h = harness();
+test('hidden-models route deduplicates, hides all, and unsets the key on an empty list', async (t) => {
+  const h = harness(t);
   signedInAs(h, {token: 'ghu_test'});
   h.catalog = ['a', 'b'];
   const response = await postHidden(h, {hiddenModels: ['a', 'a', 'b']});
@@ -395,8 +440,8 @@ test('hidden-models route deduplicates, hides all, and unsets the key on an empt
   assert.equal(h.config.hidden, undefined);
 });
 
-test('accepts any ids while the catalog is unknown; surfaces persistence errors', async () => {
-  const h = harness();
+test('accepts any ids while the catalog is unknown; surfaces persistence errors', async (t) => {
+  const h = harness(t);
   signedInAs(h, {token: 'ghu_test'});
   assert.equal((await postHidden(h, {hiddenModels: ['a']})).status, 200);
   assert.deepEqual(h.config.hidden, ['a']);
@@ -405,8 +450,8 @@ test('accepts any ids while the catalog is unknown; surfaces persistence errors'
   assert.deepEqual(h.config.hidden, ['a']);
 });
 
-test('signs in against the configured enterprise host and stores it in the bridge record', async () => {
-  const h = harness();
+test('signs in against the configured enterprise host and stores it in the bridge record', async (t) => {
+  const h = harness(t);
   const saved = await h.controller.setEnterpriseUrl(
     'https://octocorp.ghe.com/',
   );
@@ -419,7 +464,7 @@ test('signs in against the configured enterprise host and stores it in the bridg
     pending.verificationUri,
     'https://octocorp.ghe.com/login/device',
   );
-  h.polls.push({state: 'done', token: 'ghu_test'});
+  h.polls.push({access_token: 'ghu_test'});
   await h.tick();
   assert.deepEqual(h.credentials.records.get(BRIDGE), {
     kind: 'grant',
@@ -437,23 +482,23 @@ test('signs in against the configured enterprise host and stores it in the bridg
   assert.equal(status.signedInHost, undefined);
 });
 
-test('an empty URL resets the saved value to github.com', async () => {
-  const h = harness();
+test('an empty URL resets the saved value to github.com', async (t) => {
+  const h = harness(t);
   await h.controller.setEnterpriseUrl('octocorp.ghe.com');
   const reset = await h.controller.setEnterpriseUrl('');
   assert.equal(reset.enterpriseUrl, '');
   assert.equal(reset.githubHost, 'github.com');
 });
 
-test('rejects an invalid URL without touching the saved value', async () => {
-  const h = harness();
+test('rejects an invalid URL without touching the saved value', async (t) => {
+  const h = harness(t);
   await h.controller.setEnterpriseUrl('octocorp.ghe.com');
   await assert.rejects(h.controller.setEnterpriseUrl('ftp://nope'));
   assert.equal(h.config.value, 'https://octocorp.ghe.com/');
 });
 
-test('refuses to save when the configuration is not writable', async () => {
-  const h = harness();
+test('refuses to save when the configuration is not writable', async (t) => {
+  const h = harness(t);
   h.config.canWrite = false;
   await assert.rejects(
     h.controller.setEnterpriseUrl('octocorp.ghe.com'),
@@ -462,14 +507,14 @@ test('refuses to save when the configuration is not writable', async () => {
 });
 
 for (const lifecycle of ['dispose', 'logout', 'host-switch'] as const) {
-  test(`${lifecycle} during device authorization aborts the request and its late response cannot schedule polling`, async () => {
-    let release!: (device: DeviceAuthorization) => void;
-    const response = new Promise<DeviceAuthorization>((resolve) => {
+  test(`${lifecycle} during device authorization aborts the request and its late response cannot schedule polling`, async (t) => {
+    let release!: (device: Response) => void;
+    const response = new Promise<Response>((resolve) => {
       release = resolve;
     });
     let signal: AbortSignal | undefined;
-    const h = harness({
-      startDeviceFlow: async (_domain, requestSignal) => {
+    const h = harness(t, {
+      authorize: async (requestSignal) => {
         signal = requestSignal;
         return response;
       },
@@ -485,21 +530,21 @@ for (const lifecycle of ['dispose', 'logout', 'host-switch'] as const) {
       await h.controller.setEnterpriseUrl('acme.ghe.com');
       await h.controller.setEnterpriseUrl('');
     }
-    release({
-      domain: 'github.com',
-      deviceCode: 'late-device',
-      userCode: 'LATE-CODE',
-      verificationUri: 'https://github.com/login/device',
-      interval: 5,
-      expiresIn: 900,
-    });
+    release(
+      Response.json({
+        device_code: 'late-device',
+        user_code: 'LATE-CODE',
+        expires_in: 900,
+        interval: 5,
+      }),
+    );
     await cancelled;
     assert.equal(signal?.aborted, true);
-    assert.deepEqual(h.timerDelays, []);
-    h.polls.push({state: 'done', token: 'ghu_stale'});
+    h.polls.push({access_token: 'ghu_stale'});
     await h.tick();
     assert.equal((await h.controller.status()).state, 'signed-out');
     assert.deepEqual(h.signedIn, []);
+    assert.equal(h.pollCount, 0);
     assert.equal(h.credentials.records.size, 0);
     if (lifecycle === 'dispose') {
       await assert.rejects(h.controller.login(), /disposed/);
@@ -509,8 +554,8 @@ for (const lifecycle of ['dispose', 'logout', 'host-switch'] as const) {
 
 for (const lifecycle of ['dispose', 'logout', 'host-switch'] as const) {
   for (const replacement of [false, true]) {
-    test(`${lifecycle} before a queued credential mutation prevents stale sign-in${replacement ? ' without overwriting replacement account or preferences' : ''}`, async () => {
-      const h = harness();
+    test(`${lifecycle} before a queued credential mutation prevents stale sign-in${replacement ? ' without overwriting replacement account or preferences' : ''}`, async (t) => {
+      const h = harness(t);
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
         release = resolve;
@@ -521,7 +566,7 @@ for (const lifecycle of ['dispose', 'logout', 'host-switch'] as const) {
         return modify(key, update);
       };
       await h.controller.login();
-      h.polls.push({state: 'done', token: 'ghu_stale'});
+      h.polls.push({access_token: 'ghu_stale'});
       await h.tick();
       if (lifecycle === 'dispose') {
         h.controller.dispose();
@@ -556,8 +601,8 @@ for (const boundary of [
   'hidden-reset',
   'pinned-reset',
 ] as const) {
-  test(`cancellation during ${boundary} leaves replacement preferences and sign-in hook untouched`, async () => {
-    const h = harness();
+  test(`cancellation during ${boundary} leaves replacement preferences and sign-in hook untouched`, async (t) => {
+    const h = harness(t);
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -595,7 +640,7 @@ for (const boundary of [
         await wait();
       };
     }
-    h.polls.push({state: 'done', token: 'ghu_cancelled'});
+    h.polls.push({access_token: 'ghu_cancelled'});
     await h.tick();
     assert.ok(waiting, `fixture must reach ${boundary} before cancellation`);
     h.controller.dispose();
@@ -614,18 +659,18 @@ for (const boundary of [
   });
 }
 
-test('changing the host cancels a pending device flow', async () => {
-  const h = harness();
+test('changing the host cancels a pending device flow', async (t) => {
+  const h = harness(t);
   await h.controller.login();
   const status = await h.controller.setEnterpriseUrl('octocorp.ghe.com');
   assert.equal(status.state, 'signed-out');
-  h.polls.push({state: 'done', token: 'ghu_stale'});
+  h.polls.push({access_token: 'ghu_stale'});
   await h.tick();
   assert.equal(h.credentials.records.size, 0);
 });
 
-test('reports a credential issued by a different host than the configured one', async () => {
-  const h = harness();
+test('reports a credential issued by a different host than the configured one', async (t) => {
+  const h = harness(t);
   await signIn(h, 'ghu_dotcom');
   const status = await h.controller.setEnterpriseUrl('octocorp.ghe.com');
   assert.equal(status.authenticated, true);
@@ -633,10 +678,10 @@ test('reports a credential issued by a different host than the configured one', 
   assert.equal(status.githubHost, 'octocorp.ghe.com');
 });
 
-test('a denied authorization ends the flow with a message and stores nothing', async () => {
-  const h = harness();
+test('a denied authorization ends the flow with a message and stores nothing', async (t) => {
+  const h = harness(t);
   await h.controller.login();
-  h.polls.push({state: 'denied'});
+  h.polls.push({error: 'access_denied'});
   await h.tick();
   const status = await h.controller.status();
   assert.equal(status.state, 'denied');

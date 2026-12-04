@@ -1,3 +1,4 @@
+import {readBridgeAccount} from '../src/host/harness/bridge-credentials.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
@@ -5,7 +6,7 @@ import {
   type CredentialRecord,
   type GrantRecord,
 } from '@deepseek-ai/dsh-credentials';
-import {createCopilotMetadata} from '../src/host/copilot-metadata.ts';
+import {createCopilotMetadata} from '../src/host/copilot/copilot-metadata.ts';
 
 const now = Date.parse('2026-11-26T09:00:00Z');
 function account(enterpriseHost?: string) {
@@ -30,16 +31,17 @@ function signedIn() {
 
 test('host reads credit prices per million without applying the promotion twice or leaking raw catalog fields', async () => {
   const read = createCopilotMetadata({
-    credentials: () => ({
-      readRecord: async (key) => {
-        assert.deepEqual(
-          key,
-          credentialKey('copilot-bridge', 'github'),
-          'reads only the bridge record',
-        );
-        return account();
-      },
-    }),
+    readAccount: () =>
+      readBridgeAccount({
+        readRecord: async (key) => {
+          assert.deepEqual(
+            key,
+            credentialKey('copilot-bridge', 'github'),
+            'reads only the bridge record',
+          );
+          return account();
+        },
+      }),
     accessToken: async () => access(),
     now: () => now,
     fetch: async (url, init) => {
@@ -101,7 +103,7 @@ test('metadata reads are single-flight, cached briefly, and never shared across 
   let token = access();
   let calls = 0;
   const read = createCopilotMetadata({
-    credentials: () => ({readRecord: async () => record}),
+    readAccount: () => readBridgeAccount({readRecord: async () => record}),
     accessToken: async () => token,
     now: () => time,
     fetch: async () => {
@@ -170,7 +172,7 @@ test('signed-out, missing or expired access tokens do not trigger requests', asy
   ];
   for (const [record, token] of cases) {
     const read = createCopilotMetadata({
-      credentials: () => ({readRecord: async () => record}),
+      readAccount: () => readBridgeAccount({readRecord: async () => record}),
       accessToken: async () => token,
       now: () => now,
       fetch: async () => {
@@ -180,7 +182,7 @@ test('signed-out, missing or expired access tokens do not trigger requests', asy
     assert.equal((await read()).size, 0);
   }
   const unwired = createCopilotMetadata({
-    credentials: signedIn,
+    readAccount: () => readBridgeAccount(signedIn()),
     now: () => now,
     fetch: async () => {
       assert.fail('must not fetch');
@@ -203,7 +205,7 @@ test('timeouts, rejected responses, invalid JSON and token-source errors degrade
     async () => Response.json({unexpected: 'do-not-project'}),
   ]) {
     const read = createCopilotMetadata({
-      credentials: signedIn,
+      readAccount: () => readBridgeAccount(signedIn()),
       accessToken: async () => access(),
       now: () => now,
       fetch,
@@ -211,7 +213,7 @@ test('timeouts, rejected responses, invalid JSON and token-source errors degrade
     assert.equal((await read()).size, 0);
   }
   const failing = createCopilotMetadata({
-    credentials: signedIn,
+    readAccount: () => readBridgeAccount(signedIn()),
     accessToken: async () => {
       throw new Error('do-not-leak');
     },
@@ -244,7 +246,8 @@ test('enterprise requests follow the signed-in host, and untrusted token hosts n
     ],
   ] as const) {
     const read = createCopilotMetadata({
-      credentials: () => ({readRecord: async () => account(enterpriseHost)}),
+      readAccount: () =>
+        readBridgeAccount({readRecord: async () => account(enterpriseHost)}),
       accessToken: async () => access(token),
       now: () => now,
       fetch: async (url) => {
@@ -258,7 +261,7 @@ test('enterprise requests follow the signed-in host, and untrusted token hosts n
 
 test('long-context prices and older cache spelling are normalized; malformed prices stay unknown', async () => {
   const read = createCopilotMetadata({
-    credentials: signedIn,
+    readAccount: () => readBridgeAccount(signedIn()),
     accessToken: async () => access(),
     now: () => now,
     fetch: async () =>
@@ -296,7 +299,7 @@ test('long-context prices and older cache spelling are normalized; malformed pri
 
 test('provider retirement warnings are informational and expired or invalid promotions are omitted', async () => {
   const read = createCopilotMetadata({
-    credentials: signedIn,
+    readAccount: () => readBridgeAccount(signedIn()),
     accessToken: async () => access(),
     now: () => now,
     fetch: async () =>

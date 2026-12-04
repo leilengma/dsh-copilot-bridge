@@ -4,7 +4,7 @@ import {
   InvalidEnterpriseUrlError,
   deviceFlowUrls,
   normalizeEnterpriseDomain,
-} from '../src/host/enterprise.ts';
+} from '../src/host/copilot/enterprise.ts';
 
 test('normalizes a GitHub Enterprise URL or bare host to its hostname', () => {
   assert.equal(

@@ -1,4 +1,4 @@
-import {GITHUB_DOTCOM} from '../shared/contract.ts';
+import {GITHUB_DOTCOM} from '../../shared/contract.ts';
 import {deviceFlowUrls} from './enterprise.ts';
 import {githubFetch} from './transport.ts';
 

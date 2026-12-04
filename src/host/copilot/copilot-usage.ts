@@ -1,6 +1,5 @@
-import type {CredentialProvider} from '@deepseek-ai/dsh-credentials';
-import type {CopilotUsage} from '../shared/contract.ts';
-import {readBridgeAccount} from './bridge-credentials.ts';
+import type {CopilotAccount} from '../auth/account.ts';
+import type {CopilotUsage} from '../../shared/contract.ts';
 import {githubFetch} from './transport.ts';
 import {asJsonObject} from './json-object.ts';
 
@@ -79,9 +78,7 @@ function parseUsage(raw: unknown): CopilotUsage {
 
 /** Fresh on each invocation; coalesce only concurrent reads for the same credential and issuer. */
 export function createCopilotUsage(deps: {
-  readonly credentials: () =>
-    | Pick<CredentialProvider, 'readRecord'>
-    | undefined;
+  readonly readAccount: () => Promise<CopilotAccount | undefined>;
   readonly fetch?: typeof githubFetch;
 }): () => Promise<CopilotUsage> {
   const fetch = deps.fetch ?? githubFetch;
@@ -90,7 +87,7 @@ export function createCopilotUsage(deps: {
     | undefined;
   return async () => {
     try {
-      const account = await readBridgeAccount(deps.credentials());
+      const account = await deps.readAccount();
       if (!account) {
         pending = undefined;
         return {state: 'signed-out'};
@@ -131,7 +128,7 @@ export function createCopilotUsage(deps: {
             return {state: 'unavailable'};
           }
           const result = parseUsage(await response.json());
-          const current = await readBridgeAccount(deps.credentials());
+          const current = await deps.readAccount();
           if (!current) {
             return {state: 'signed-out'};
           }
