@@ -124,7 +124,9 @@ function keyOf(account: CopilotAccount): string {
 }
 
 function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (signal === undefined) return promise;
+  if (signal === undefined) {
+    return promise;
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, {once: true});
@@ -286,7 +288,9 @@ export class AccessTokenManager {
     const promise = Promise.resolve()
       .then(() => this.exchangeAndCache(account, key, controller))
       .finally(() => {
-        if (this.inflight?.controller === controller) this.inflight = undefined;
+        if (this.inflight?.controller === controller) {
+          this.inflight = undefined;
+        }
       });
     this.inflight = {key, controller, promise};
     return promise;
@@ -297,11 +301,12 @@ export class AccessTokenManager {
     key: string,
     controller: AbortController,
   ): Promise<AccessToken> {
-    if (controller.signal.aborted)
+    if (controller.signal.aborted) {
       throw new AccessTokenError(
         'reset',
         'Copilot token exchange was discarded',
       );
+    }
     const result = await this.request(account, controller.signal);
     if (this.inflight?.controller !== controller) {
       throw new AccessTokenError(
@@ -326,7 +331,9 @@ export class AccessTokenManager {
     );
     const replacement = this.exchanged;
     this.exchanged = true;
-    if (replacement) this.refreshListeners.emit(value);
+    if (replacement) {
+      this.refreshListeners.emit(value);
+    }
     return value;
   }
 
@@ -415,7 +422,9 @@ export class AccessTokenManager {
 
   /** Drop the rejected generation after a 401; ignore stale tokens. */
   invalidate(token: AccessToken): void {
-    if (this.cached?.value.generation !== token.generation) return;
+    if (this.cached?.value.generation !== token.generation) {
+      return;
+    }
     this.cached = undefined;
     this.cancelTimer();
   }

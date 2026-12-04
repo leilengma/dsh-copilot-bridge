@@ -1,4 +1,8 @@
-# Refactoring conventions
+# Coding conventions
+
+Apply the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html) to handwritten TypeScript in `src/` and `tests/`. Use braces on control flow, prefer `const`, use `let` rather than `var` for reassignment, and narrow `unknown` instead of writing `any`. Use Prettier for layout and review guide conventions that ESLint cannot judge (e.g. meaningful names). Run `npm run check` before pushing; fix violations rather than disabling rules. Rebuild generated `lib/` files instead of editing them by hand.
+
+## Refactoring conventions
 
 1. **Use classes for lifecycles, functions for transformations.** A service that owns a cache, pending request, timer, or subscription should own its reset and disposal too. Use TypeScript `private` members and construct the service directly with `new`. When changing an internal API, migrate its callers in the same change instead of keeping a compatibility factory. Leave stateless mappers as functions.
 

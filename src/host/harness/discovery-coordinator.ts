@@ -39,11 +39,17 @@ export class DiscoveryCoordinator {
 
   /** Explicit refresh. Managed settings are optional and never block catalog discovery. */
   async discover(): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
     const epoch = this.epoch;
     const account = await this.readAccount();
-    if (!account || epoch !== this.epoch) return;
-    if (!this.pendingManaged) void this.refreshManaged(account);
+    if (!account || epoch !== this.epoch) {
+      return;
+    }
+    if (!this.pendingManaged) {
+      void this.refreshManaged(account);
+    }
     // LiveCatalog records the error for the picker and the management routes.
     await this.catalog.refresh().catch(() => {});
   }
@@ -54,18 +60,23 @@ export class DiscoveryCoordinator {
     this.ensureCurrent(epoch);
     const account = await this.readAccount();
     this.ensureCurrent(epoch);
-    if (!account) return {generation: -1, models: []};
+    if (!account) {
+      return {generation: -1, models: []};
+    }
     const catalog = this.catalog;
     const state = catalog.state();
-    if (state.status === 'error' && !catalog.snapshot())
+    if (state.status === 'error' && !catalog.snapshot()) {
       throw new Error(state.error);
+    }
     const snapshot = await catalog.ready();
     this.ensureCurrent(epoch);
     return snapshot;
   }
 
   reset(): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
     this.endLifetime();
     this.tokens.reset();
     this.catalog.reset();
@@ -73,7 +84,9 @@ export class DiscoveryCoordinator {
   }
 
   dispose(): void {
-    if (this.disposed) return;
+    if (this.disposed) {
+      return;
+    }
     this.disposed = true;
     this.endLifetime();
     // Disposal also removes the refresh and change listeners installed above.
@@ -89,8 +102,9 @@ export class DiscoveryCoordinator {
   }
 
   private ensureCurrent(epoch: number): void {
-    if (this.disposed || epoch !== this.epoch)
+    if (this.disposed || epoch !== this.epoch) {
       throw new Error('Copilot account changed');
+    }
   }
 
   private async refreshManaged(account: CopilotAccount): Promise<void> {
@@ -105,7 +119,9 @@ export class DiscoveryCoordinator {
         this.notify();
       }
     } finally {
-      if (this.pendingManaged === request) this.pendingManaged = undefined;
+      if (this.pendingManaged === request) {
+        this.pendingManaged = undefined;
+      }
     }
   }
 }

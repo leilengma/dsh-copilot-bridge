@@ -11,8 +11,9 @@ interface Call {
 }
 
 beforeEach((t) => {
-  if ('mock' in t)
+  if ('mock' in t) {
     t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: NOW});
+  }
 });
 
 function exchange(

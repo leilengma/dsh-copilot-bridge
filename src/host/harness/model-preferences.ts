@@ -74,13 +74,17 @@ export class ModelPreferences {
 
   async reset(signal?: AbortSignal): Promise<void> {
     // One failed settings write must not prevent the other, or undo a completed login.
-    if (signal?.aborted) return;
+    if (signal?.aborted) {
+      return;
+    }
     try {
       await this.store.writeHidden(undefined);
     } catch (error) {
       this.warn('Could not reset hidden models', error);
     }
-    if (signal?.aborted) return;
+    if (signal?.aborted) {
+      return;
+    }
     try {
       await this.store.writePinned(undefined);
     } catch (error) {
@@ -98,10 +102,11 @@ export class ModelPreferences {
   }
 
   private requireWritable(kind: 'hidden' | 'pinned'): void {
-    if (!this.store.writable())
+    if (!this.store.writable()) {
       throw new Error(
         `saving ${kind} models needs the settings service and a profile entry`,
       );
+    }
   }
 
   private warn(label: string, error: unknown): void {
