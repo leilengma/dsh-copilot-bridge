@@ -30,13 +30,15 @@ const compiled = buildSync({
     import { authRevision } from './src/client/store.ts'
     const slots = []
     const selectedPanels = []
+    const effects = new Map()
+    export const disposeEffect = label => effects.get(label)?.()
     const remoteListeners = new Map()
     const localeSnapshot = { active: 'en', revision: 0 }
     export const setLocale = active => { localeSnapshot.active = active; localeSnapshot.revision++ }
     apply({
       layout: { selectPanel: id => selectedPanels.push(id) },
       locale: { register: () => () => {}, getSnapshot: () => localeSnapshot, subscribe: () => () => {} },
-      effect: f => f(), on: event => { commandHooks.push(event); return () => {} }, remote: { $on: (event, listener) => { remoteListeners.set(event, listener); return () => remoteListeners.delete(event) } },
+      effect: (f, label) => effects.set(label, f()), on: event => { commandHooks.push(event); return () => {} }, remote: { $on: (event, listener) => { remoteListeners.set(event, listener); return () => remoteListeners.delete(event) } },
       commandUi: { decorate: decoration => { commandHooks.push(decoration.name); return () => {} } }, sessions: {},
       slots: { inject: (_name, f) => f(), register: (slot, component) => { slots.push({slot, component}); return () => {} } },
     })
@@ -87,10 +89,23 @@ const compiled = buildSync({
 }).outputFiles[0];
 assert.ok(compiled);
 const bundled = {exports: {}};
-new Function('require', 'module', 'exports', compiled.text)(
+const installedStyles = new Set<{textContent: string}>();
+const document = {
+  createElement: (tag: string) => {
+    assert.equal(tag, 'style');
+    const style = {
+      textContent: '',
+      remove: () => installedStyles.delete(style),
+    };
+    return style;
+  },
+  head: {append: (style: {textContent: string}) => installedStyles.add(style)},
+};
+new Function('require', 'module', 'exports', 'document', compiled.text)(
   createRequire(import.meta.url),
   bundled,
   bundled.exports,
+  document,
 );
 const ui = bundled.exports as {
   registrations: Array<{name: string; id?: string; key?: string}>;
@@ -112,6 +127,7 @@ const ui = bundled.exports as {
   setLocale: (locale: 'en' | 'zh') => void;
   renderUsage: (props: Parameters<typeof UsageDisplay>[0]) => string;
   renderRunCredits: (reading?: RunCredits | null) => string;
+  disposeEffect: (label: string) => void;
   renderReplyCredits: (
     messageId: string,
     byMessageId?: Record<string, RunCredits>,
@@ -207,6 +223,7 @@ test('assistant action row shows only the reading for its own run', () => {
   assert.equal(ui.renderReplyCredits('first'), '');
   assert.equal(ui.renderReplyCredits('other', readings), '');
   const first = ui.renderReplyCredits('first', readings);
+  assert.match(first, /^<span data-copilot-bridge-reply-credits=""/);
   assert.match(first, />Credits: 1\.23</);
   assert.match(first, /title="Run Copilot credits: 1\.23456789"/);
   assert.doesNotMatch(first, /role="status"/);
@@ -215,6 +232,15 @@ test('assistant action row shows only the reading for its own run', () => {
     ui.renderReplyCredits('third', readings),
     /Run Copilot credits unavailable/,
   );
+});
+
+test('client installs one reply layout stylesheet and removes it on disposal', () => {
+  assert.equal(installedStyles.size, 1);
+  const [style] = installedStyles;
+  assert.ok(style);
+  assert.match(style.textContent, /data-copilot-bridge-reply-credits/);
+  ui.disposeEffect('copilot-bridge: reply credit layout');
+  assert.equal(installedStyles.size, 0);
 });
 
 test('composer dock shows a compact session total with exact usage and completeness available', () => {
@@ -238,7 +264,7 @@ test('composer dock shows a compact session total with exact usage and completen
   );
   assert.match(reported, /aria-hidden="true"[^>]*>Credits: 1\.02</);
   assert.match(reported, /title="Session Copilot credits: 1\.02448755"/);
-  assert.doesNotMatch(reported, /Last run/);
+  assert.doesNotMatch(reported, /Last run|data-copilot-bridge-reply-credits/);
   assert.match(
     ui.renderRunCredits({kind: 'reported', nanoAiu: 0}),
     />Credits: 0</,

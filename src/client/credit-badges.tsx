@@ -9,6 +9,31 @@ import type {
 } from './harness.ts';
 import {activeLocale, text, useLocaleRevision} from './i18n.ts';
 
+/**
+ * Harness 0.2.2-rc.5 puts assistant actions in a display:contents outlet
+ * before Branch and keeps Usage and the clock in the last span. Move only
+ * the visual credit label; leave the native controls and their tab order alone.
+ */
+export function installReplyCreditsPlacement(): () => void {
+  const style = document.createElement('style');
+  style.textContent = `
+    [data-turn-tail] > [data-clock='end']:has(
+      > [data-slot='conversation.chat.assistant-actions'] > [data-copilot-bridge-reply-credits]
+    ):has(> span:last-child:not([data-slot]) > span:last-child) {
+      & > [data-slot='conversation.chat.assistant-actions'] > [data-copilot-bridge-reply-credits] {
+        order: 1;
+        margin-inline-start: 8px;
+      }
+      & > span:last-child:not([data-slot]) {
+        order: 2;
+        margin-left: 0;
+      }
+    }
+  `;
+  document.head.append(style);
+  return () => style.remove();
+}
+
 const creditDecimals = 9;
 const creditsFormat = {
   en: {
@@ -59,6 +84,7 @@ function CreditsBadge({
   const {short, full} = creditLabels(reading, scope);
   return (
     <span
+      data-copilot-bridge-reply-credits={scope === 'reply' ? '' : undefined}
       style={{
         color: 'var(--dsw-alias-label-tertiary, inherit)',
         fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',

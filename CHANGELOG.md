@@ -5,7 +5,7 @@
 ### Added
 
 - Choose **Efficiency**, **Balance**, or **Intelligence** for Copilot Auto under **GitHub Copilot → Models**. **Provider default** leaves routing unchanged.
-- See Copilot credits for each run in the assistant reply's action row, alongside Harness's token usage. Hover over **Credits** for the exact reported amount and whether the total is partial or unavailable.
+- See Copilot credits for each run immediately before **Usage** in the assistant reply's action row on Harness 0.2.2-rc.5. Hover over **Credits** for the exact reported amount and whether the total is partial or unavailable.
 
 ### Fixed
 

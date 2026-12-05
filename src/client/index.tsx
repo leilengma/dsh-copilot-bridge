@@ -7,7 +7,11 @@ import {BRIDGE_PROVIDER, BRIDGE_RECORD_KEY} from '../shared/contract.ts';
 import {DICTIONARIES, LOCALE_NS, bindLocale, text} from './i18n.ts';
 import {CopilotIcon, CopilotPanel, CopilotShortcut} from './navigation.tsx';
 import {bumpAuthRevision} from './store.ts';
-import {AssistantRunCredits, SessionCreditsDock} from './credit-badges.tsx';
+import {
+  AssistantRunCredits,
+  installReplyCreditsPlacement,
+  SessionCreditsDock,
+} from './credit-badges.tsx';
 
 const SECTION_ID = 'copilot-bridge';
 export const inject = ['slots', 'locale', 'remote', 'layout'];
@@ -77,6 +81,10 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
+  ctx.effect(
+    installReplyCreditsPlacement,
+    `${SECTION_ID}: reply credit layout`,
+  );
   ctx.slots.inject('conversation.chat.assistant-actions', () =>
     ctx.slots.register(
       {
