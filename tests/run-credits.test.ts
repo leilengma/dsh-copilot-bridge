@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createAssistantMessage} from '@deepseek-ai/dsh-llm';
 import {
+  Session,
+  SessionId,
+  SessionLogOffset,
   SessionSeq,
   type SessionEvent,
   type TurnEndReason,
@@ -43,16 +46,20 @@ function assistant(
   };
 }
 
-function fold(events: readonly SessionEvent[]) {
-  // init ignores the session header: every fresh log starts with no credit reading.
+function fold(events: readonly SessionEvent[], inheritedCount = 0) {
   const {init, apply, stateSchema} = runCreditsProjection;
-  const state = events.reduce(apply, init());
+  const {header} = Session.create(SessionId('credits-test'));
+  const state = events.reduce(
+    (previous, event, index) =>
+      apply(previous, {...event, seq: SessionSeq(index)}),
+    init(header, SessionLogOffset(inheritedCount)),
+  );
   return stateSchema.parse(JSON.parse(JSON.stringify(state)));
 }
 
 const view = runCreditsProjection.wire.view;
 
-test('publishes the sum of bridge steps only after the turn ends and reads it back after replay', () => {
+test('accumulates bridge steps across runs, publishing each increment only after its turn ends', () => {
   const events = [
     start(1),
     assistant(1, 1, 1_200_000_000),
@@ -70,8 +77,8 @@ test('publishes the sum of bridge steps only after the turn ends and reads it ba
     nanoAiu: 1_750_000_000,
   });
   assert.deepEqual(
-    view(fold([...settled, start(2), assistant(2, 1, 0), end(2)])),
-    {kind: 'reported', nanoAiu: 0},
+    view(fold([...settled, start(2), assistant(2, 1, 250_000_000), end(2)])),
+    {kind: 'reported', nanoAiu: 2_000_000_000},
   );
 });
 
@@ -93,7 +100,7 @@ test('distinguishes partial and missing reports, without treating either as zero
   });
 });
 
-test('does not leak a previous reading into a native run or a different session', () => {
+test('keeps a session’s total after native runs without counting native usage or leaking across sessions', () => {
   const billed = [start(1), assistant(1, 1, 1_000_000_000), end(1)];
   const native = [
     start(2),
@@ -104,6 +111,53 @@ test('does not leak a previous reading into a native run or a different session'
     kind: 'reported',
     nanoAiu: 1_000_000_000,
   });
-  assert.equal(view(fold([...billed, ...native])), null);
+  assert.deepEqual(view(fold([...billed, ...native])), {
+    kind: 'reported',
+    nanoAiu: 1_000_000_000,
+  });
   assert.equal(view(fold(native)), null);
+});
+
+test('missing usage in any bridge run makes the session total partial, even when the known cost is zero', () => {
+  const missing = [start(1), assistant(1, 1), end(1)];
+  const free = [start(2), assistant(2, 1, 0), end(2)];
+  const billed = [start(3), assistant(3, 1, 950_000_000), end(3)];
+  const laterMissing = [start(4), assistant(4, 1), end(4)];
+  assert.deepEqual(view(fold(free)), {kind: 'reported', nanoAiu: 0});
+  assert.deepEqual(view(fold([...missing, ...free])), {
+    kind: 'partial',
+    nanoAiu: 0,
+  });
+  assert.deepEqual(
+    view(fold([...missing, ...free, ...billed, ...laterMissing])),
+    {
+      kind: 'partial',
+      nanoAiu: 950_000_000,
+    },
+  );
+  assert.deepEqual(view(fold([...billed, ...laterMissing])), {
+    kind: 'partial',
+    nanoAiu: 950_000_000,
+  });
+});
+
+test('a total beyond safe integer precision retains the previous known cost as partial', () => {
+  const billed = [start(1), assistant(1, 1, Number.MAX_SAFE_INTEGER), end(1)];
+  assert.deepEqual(
+    view(fold([...billed, start(2), assistant(2, 1, 1), end(2)])),
+    {
+      kind: 'partial',
+      nanoAiu: Number.MAX_SAFE_INTEGER,
+    },
+  );
+});
+
+test('forks do not report copied charges from the parent session', () => {
+  const parent = [start(1), assistant(1, 1, 2_000_000_000), end(1)];
+  assert.equal(view(fold(parent, parent.length)), null);
+  const child = [start(2), assistant(2, 1, 500_000_000), end(2)];
+  assert.deepEqual(view(fold([...parent, ...child], parent.length)), {
+    kind: 'reported',
+    nanoAiu: 500_000_000,
+  });
 });

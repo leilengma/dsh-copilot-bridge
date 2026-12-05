@@ -79,8 +79,10 @@ async function main() {
     const entryId = await h.mount()
     assert.equal(readCredits(), null, 'the installed projection starts without a reading')
     assert.ok(!projections.summaryKeys().has(creditsKey))
-    session.append('turn/start', { turn: 1 })
-    for (const [step, model] of catalog.data.entries()) {
+    for (const [index, model] of catalog.data.entries()) {
+      // Put the first two calls in one run and the third call in a later run.
+      const turn = index < 2 ? 1 : 2
+      if (index !== 1) session.append('turn/start', { turn })
       const chunks = []
       for await (const chunk of h.runtime.stream({
         provider: BRIDGE, model: model.id, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
@@ -91,19 +93,29 @@ async function main() {
       const replayState = chunks.at(-1).replayState
       assert.equal(replayState.response.model, model.id)
       assert.equal(replayState.response.copilotNanoAiu, billing.total_nano_aiu)
-      session.append('assistant/message', { turn: 1, step, stream: [], message: createAssistantMessage({
+      session.append('assistant/message', { turn, step: index, stream: [], message: createAssistantMessage({
         content: [{ type: 'text', text }], source: { provider: BRIDGE, model: model.id, replayState },
       }) }, { surfaceOp: 'append' })
-      assert.equal(readCredits(), null, 'credit reading must not publish before turn end')
+      assert.deepEqual(readCredits(), turn === 1 ? null : { kind: 'reported', nanoAiu: 2_500_000_000 },
+        'credit increments must not publish before their turn ends')
+      if (index !== 0) session.append('turn/end', { turn, reason: { kind: 'completed' } })
       console.log(`PASS: packed ${model.id} streams through public transport with fixture HTTP`)
     }
     assert.equal(h.requests.length, 5, 'one exchange/discovery plus exactly three inference fixtures')
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    assert.deepEqual(readCredits(), { kind: 'reported', nanoAiu: 3_750_000_000 })
+    const total = { kind: 'reported', nanoAiu: 3_750_000_000 }
+    assert.deepEqual(readCredits(), total)
+    const { SessionLogOffset } = h.load('dsh-session')
+    const fromStart = SessionLogOffset(0)
+    const oldCheckpoint = { [creditsKey]: {
+      ver: 1, seq: projections.snapshot(session).asOfSeq, val: { lastRun: { kind: 'reported', nanoAiu: 1_250_000_000 }, current: null },
+    } }
+    assert.equal(projections.restoreFloor(oldCheckpoint), fromStart, 'the old last-run checkpoint must invalidate')
+    assert.deepEqual(projections.restore(oldCheckpoint, session.snapshotEvents(), fromStart, session.header,
+      session.inheritedEventCount).snapshot.values[creditsKey], total, 'restore the full session total, not the old last run')
     await h.assertNativeUnchanged()
     await h.loader.resolve(entryId).fiber.dispose()
     assert.equal(readCredits(), undefined, 'unload must remove the projection')
-    console.log('PASS: installed projection folds reported credits for a completed run and unloads with the plugin')
+    console.log('PASS: installed projection accumulates settled runs, rebuilds old checkpoints, and unloads with the plugin')
   } finally {
     try { await h?.close() } finally { peers.deregister() }
   }

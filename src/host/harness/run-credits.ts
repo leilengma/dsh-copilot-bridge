@@ -13,11 +13,11 @@ const viewSchema = z
   ])
   .nullable();
 const stateSchema = z.object({
-  lastRun: viewSchema,
+  sessionTotal: viewSchema,
+  inheritedEventCount: z.int().nonnegative(),
   current: z
     .object({
       turn: z.int().nonnegative(),
-      sawResponse: z.boolean(),
       sawBridge: z.boolean(),
       incomplete: z.boolean(),
       total: nanoAiu.nullable(),
@@ -26,19 +26,51 @@ const stateSchema = z.object({
 });
 type RunCreditsState = z.infer<typeof stateSchema>;
 
-/** Fold committed session events, so each chat restores its own last run. */
+function accumulate(
+  previous: RunCredits | null,
+  amount: number | null,
+  incomplete: boolean,
+): RunCredits {
+  const known =
+    previous?.kind === 'unavailable' ? undefined : previous?.nanoAiu;
+  if (amount === null && known === undefined) {
+    return {kind: 'unavailable'};
+  }
+  const sum = (known ?? 0) + (amount ?? 0);
+  if (!isNanoAiu(sum)) {
+    // Keep the known subtotal rather than reporting an imprecise sum.
+    return {kind: 'partial', nanoAiu: known ?? 0};
+  }
+  return {
+    kind:
+      incomplete ||
+      previous?.kind === 'partial' ||
+      previous?.kind === 'unavailable'
+        ? 'partial'
+        : 'reported',
+    nanoAiu: sum,
+  };
+}
+
+/** Count settled bridge calls in this session, not calls copied from a fork parent. */
 export const runCreditsProjection = {
   key: RUN_CREDITS_KEY,
   stateSchema,
-  stateVersion: 1,
-  init: (): RunCreditsState => ({lastRun: null, current: null}),
+  stateVersion: 2,
+  init: (_header, inheritedEventCount): RunCreditsState => ({
+    sessionTotal: null,
+    inheritedEventCount,
+    current: null,
+  }),
   apply(state, event) {
+    if (event.seq < state.inheritedEventCount) {
+      return state;
+    }
     if (event.type === 'turn/start') {
       return {
         ...state,
         current: {
           turn: event.data.turn,
-          sawResponse: false,
           sawBridge: false,
           incomplete: false,
           total: null,
@@ -56,9 +88,7 @@ export const runCreditsProjection = {
         }
         const {source} = event.data.message;
         if (source.provider !== BRIDGE_PROVIDER) {
-          return current.sawResponse
-            ? state
-            : {...state, current: {...current, sawResponse: true}};
+          return state;
         }
         const amount = copilotReplayNanoAiu(source.replayState);
         const total =
@@ -68,7 +98,6 @@ export const runCreditsProjection = {
           ...state,
           current: {
             ...current,
-            sawResponse: true,
             sawBridge: true,
             incomplete:
               current.incomplete || !valid || event.data.interrupted === true,
@@ -86,25 +115,24 @@ export const runCreditsProjection = {
           return state;
         }
         const {kind} = event.data.reason;
-        let lastRun: RunCredits | null = state.lastRun;
-        if (current.sawResponse && kind !== 'forked') {
-          const partial =
-            current.incomplete ||
-            (kind !== 'completed' && kind !== 'max-tokens');
-          lastRun = !current.sawBridge
-            ? null
-            : current.total === null
-              ? {kind: 'unavailable'}
-              : {
-                  kind: partial ? 'partial' : 'reported',
-                  nanoAiu: current.total,
-                };
+        if (!current.sawBridge || kind === 'forked') {
+          return {...state, current: null};
         }
-        return {lastRun, current: null};
+        const incomplete =
+          current.incomplete || (kind !== 'completed' && kind !== 'max-tokens');
+        return {
+          ...state,
+          sessionTotal: accumulate(
+            state.sessionTotal,
+            current.total,
+            incomplete,
+          ),
+          current: null,
+        };
       }
       default:
         return state;
     }
   },
-  wire: {viewSchema, view: (state) => state.lastRun, summary: false},
+  wire: {viewSchema, view: (state) => state.sessionTotal, summary: false},
 } satisfies ProjectionDefinition<typeof RUN_CREDITS_KEY, RunCreditsState>;

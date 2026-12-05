@@ -182,7 +182,7 @@ test('client has no chat command hooks, session dependencies, or composer login 
   );
 });
 
-test('composer dock displays the last run credit reading without altering the token meter', () => {
+test('composer dock shows a compact session total with exact usage and completeness available', () => {
   assert.deepEqual(
     ui.registrations.find((slot) => slot.name === 'conversation.composer.dock'),
     {
@@ -193,27 +193,45 @@ test('composer dock displays the last run credit reading without altering the to
   );
   assert.equal(ui.renderRunCredits(), '');
   assert.equal(ui.renderRunCredits(null), '');
+  const reported = ui.renderRunCredits({
+    kind: 'reported',
+    nanoAiu: 1_024_487_550,
+  });
+  assert.match(
+    reported,
+    /font-size:calc\(var\(--dsh-content-font-size-secondary, 13px\) - 1px\)/,
+  );
+  assert.match(reported, /aria-hidden="true"[^>]*>Credits: 1\.02</);
+  assert.match(reported, /title="Session Copilot credits: 1\.02448755"/);
+  assert.doesNotMatch(reported, /Last run/);
   assert.match(
     ui.renderRunCredits({kind: 'reported', nanoAiu: 0}),
-    /Copilot credits: 0</,
+    />Credits: 0</,
   );
+  const tiny = ui.renderRunCredits({kind: 'reported', nanoAiu: 1});
+  assert.match(tiny, />Credits: &lt;0\.01</);
+  assert.match(tiny, /title="Session Copilot credits: 0\.000000001"/);
   assert.match(
-    ui.renderRunCredits({kind: 'reported', nanoAiu: 1}),
-    /Copilot credits: 0\.000000001</,
+    ui.renderRunCredits({kind: 'reported', nanoAiu: Number.MAX_SAFE_INTEGER}),
+    /title="Session Copilot credits: 9,007,199\.254740991"/,
   );
+  const partial = ui.renderRunCredits({
+    kind: 'partial',
+    nanoAiu: 2_500_000_000,
+  });
+  assert.match(partial, />Credits: 2\.5\*</);
   assert.match(
-    ui.renderRunCredits({kind: 'partial', nanoAiu: 2_500_000_000}),
-    /Copilot credits: 2\.5 \(partial\)/,
+    partial,
+    /role="status".*>Session Copilot credits: 2\.5 \(partial\)</,
   );
-  assert.match(
-    ui.renderRunCredits({kind: 'unavailable'}),
-    /Copilot credits unavailable/,
-  );
+  const unavailable = ui.renderRunCredits({kind: 'unavailable'});
+  assert.match(unavailable, />Credits: —</);
+  assert.match(unavailable, /title="Session Copilot credits unavailable"/);
   ui.setLocale('zh');
   try {
     assert.match(
       ui.renderRunCredits({kind: 'partial', nanoAiu: 2_500_000_000}),
-      /Copilot 积分：2\.5（部分）/,
+      /本会话 Copilot 积分：2\.5（部分）/,
     );
   } finally {
     ui.setLocale('en');
