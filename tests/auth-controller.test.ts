@@ -57,6 +57,10 @@ class FakeConfig implements EnterpriseConfig, ModelPreferenceStore {
   value = '';
   hidden: string[] | undefined;
   pinned: string[] | undefined;
+  readAutoTier() {
+    return undefined;
+  }
+  async writeAutoTier() {}
   readPinned() {
     return this.pinned ?? [];
   }

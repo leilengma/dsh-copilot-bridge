@@ -2,6 +2,10 @@ import type {Context, Volatile} from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
 import type {} from '@deepseek-ai/dsh-settings';
 import type {} from '@deepseek-ai/cordis-plugin-loader';
+import {
+  COPILOT_AUTO_TIERS,
+  type CopilotAutoTier,
+} from '../../shared/contract.ts';
 import type {EnterpriseConfig} from '../auth/auth-controller.ts';
 import type {ModelPreferenceStore} from './model-preferences.ts';
 
@@ -11,10 +15,21 @@ export interface Config {
   enterpriseUrl: Volatile<string>;
   hiddenModels: Volatile<string[]>;
   pinnedModels: Volatile<string[]>;
+  autoTier: Volatile<CopilotAutoTier | ''>;
 }
 
 /** Schema supplied to the Harness loader; its parsed fields are volatile refs. */
 export const Config = z.object({
+  autoTier: z
+    .union([
+      ...COPILOT_AUTO_TIERS.map((tier) => z.const(tier)),
+      z.const('' as const),
+    ])
+    .description(
+      'Copilot Auto optimization tier. Leave blank for the provider default.',
+    )
+    .default('')
+    .volatile(),
   pinnedModels: z
     .array(z.string())
     .description(
@@ -60,6 +75,20 @@ export function bridgeConfig(
         await settings.mutate(entryId, [{op: 'unset', path: ['hiddenModels']}]);
       } else {
         await settings.update(entryId, {hiddenModels: [...ids]});
+      }
+    },
+    readAutoTier: () => config.autoTier.get() || undefined,
+    async writeAutoTier(tier) {
+      const settings = ctx.get('settings');
+      if (settings === undefined || entryId === undefined) {
+        throw new Error(
+          'saving the Auto tier needs the settings service and a profile entry',
+        );
+      }
+      if (tier === undefined) {
+        await settings.mutate(entryId, [{op: 'unset', path: ['autoTier']}]);
+      } else {
+        await settings.update(entryId, {autoTier: tier});
       }
     },
     readPinned: () => config.pinnedModels.get() ?? [],

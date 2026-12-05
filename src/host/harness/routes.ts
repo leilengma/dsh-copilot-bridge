@@ -8,6 +8,7 @@ import {
 import type {AuthController} from '../auth/auth-controller.ts';
 import {InvalidHiddenModelsError} from './hidden-models.ts';
 import {InvalidPinnedModelsError} from './pinned-models.ts';
+import {InvalidAutoTierError} from './model-preferences.ts';
 import {modelCatalog} from './model-catalog.ts';
 import type {CopilotMetadata} from '../copilot/copilot-metadata.ts';
 import type {LiveCatalog} from '../copilot/live-catalog.ts';
@@ -35,7 +36,8 @@ function route<T>(
     } catch (error) {
       return json(
         error instanceof InvalidHiddenModelsError ||
-          error instanceof InvalidPinnedModelsError
+          error instanceof InvalidPinnedModelsError ||
+          error instanceof InvalidAutoTierError
           ? 400
           : 500,
         {ok: false, error: errorMessage(error)},
@@ -116,6 +118,19 @@ export function authRoutes(
       fetch: route(async (request) =>
         auth.setEnterpriseUrl(await readEnterpriseUrlRequest(request)),
       ),
+    },
+    {
+      path: `${API_BASE}/auto-tier`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: route(async (request) => {
+        const body: unknown = await request.json().catch(() => undefined);
+        return auth.setAutoTier(
+          typeof body === 'object' && body !== null && 'autoTier' in body
+            ? body.autoTier
+            : undefined,
+        );
+      }),
     },
     {
       path: `${API_BASE}/pinned-models`,

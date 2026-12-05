@@ -7,6 +7,7 @@ import {
   type PinnedModelsRequest,
   type ModelCatalog,
   type CopilotUsage,
+  type CopilotAutoTier,
 } from '../shared/contract.ts';
 
 interface BridgeResponses {
@@ -18,6 +19,7 @@ interface BridgeResponses {
   '/logout': AuthStatus;
   '/hidden-models': AuthStatus;
   '/pinned-models': AuthStatus;
+  '/auto-tier': AuthStatus;
   '/enterprise-url': AuthStatus;
 }
 
@@ -62,6 +64,12 @@ export const api = {
     return call('/hidden-models', {
       method: 'POST',
       body: JSON.stringify(body),
+    });
+  },
+  setAutoTier(autoTier: CopilotAutoTier | '') {
+    return call('/auto-tier', {
+      method: 'POST',
+      body: JSON.stringify({autoTier}),
     });
   },
   setPinnedModels(pinnedModels: readonly string[]) {

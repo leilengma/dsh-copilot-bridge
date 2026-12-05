@@ -10,6 +10,7 @@ import {
 } from '@deepseek-ai/dsh-credentials';
 import type {ConnectionFetchRoute} from '@deepseek-ai/dsh-client-connection';
 import {apply} from '../src/host/index.ts';
+import type {CopilotAutoTier} from '../src/shared/contract.ts';
 import {BRIDGE_PROVIDER, BRIDGE_RECORD_KEY} from '../src/shared/contract.ts';
 import {modelsPayload} from './fixtures/copilot-models.ts';
 
@@ -81,6 +82,7 @@ function host(
   const enterpriseUrl = createVolatile('');
   const hiddenModels = createVolatile(options.hidden ?? []);
   const pinnedModels = createVolatile(options.pinned ?? []);
+  const autoTier = createVolatile<CopilotAutoTier | ''>('');
   const routes = new Map<string, ConnectionFetchRoute>();
   const records = new Map<string, CredentialRecord>([
     ['llm-pi-ai/github-copilot', {kind: 'api-key', key: 'native-user-owned'}],
@@ -210,6 +212,7 @@ function host(
           hiddenModels?: string[];
           pinnedModels?: string[];
           enterpriseUrl?: string;
+          autoTier?: CopilotAutoTier | '';
         },
       ) {
         if (options.failSettings) {
@@ -223,6 +226,10 @@ function host(
         if (patch.pinnedModels) {
           updateVolatile(pinnedModels, createVolatile(patch.pinnedModels));
           emitEdit('pinnedModels');
+        }
+        if (patch.autoTier !== undefined) {
+          updateVolatile(autoTier, createVolatile(patch.autoTier));
+          emitEdit('autoTier');
         }
         if (patch.enterpriseUrl !== undefined) {
           updateVolatile(enterpriseUrl, createVolatile(patch.enterpriseUrl));
@@ -240,6 +247,9 @@ function host(
           }
           if (path[0] === 'pinnedModels') {
             updateVolatile(pinnedModels, createVolatile([]));
+          }
+          if (path[0] === 'autoTier') {
+            updateVolatile(autoTier, createVolatile<CopilotAutoTier | ''>(''));
           }
           if (path[0] === 'enterpriseUrl') {
             updateVolatile(enterpriseUrl, createVolatile(''));
@@ -269,7 +279,7 @@ function host(
         Object.defineProperty(child.fiber, 'entry', {
           value: {options: {id: 'bridge-fixture'}},
         });
-        apply(child, {enterpriseUrl, hiddenModels, pinnedModels});
+        apply(child, {enterpriseUrl, hiddenModels, pinnedModels, autoTier});
       },
     });
   const plugin = mount();
@@ -287,6 +297,7 @@ function host(
     requests,
     credentialWrites,
     settingWrites,
+    autoTier,
     hiddenModels,
     pinnedModels,
     get runtime() {
@@ -523,6 +534,27 @@ test('hide/reveal and all-hidden changes refresh only the bridge picker; routes 
   ]);
   assert.equal(Object.hasOwn(h.runtime, 'listModels'), false);
   assert.deepEqual(h.credentialWrites, []);
+});
+
+test('Auto tier validates, persists at profile scope, and resets to GitHub default', async (t) => {
+  const h = host(t);
+  await settle();
+  for (const tier of ['efficiency', 'balance', 'intelligence']) {
+    const saved = await h.request('auto-tier', {autoTier: tier});
+    assert.equal(saved.status, 200);
+    assert.equal(saved.envelope.value.autoTier, tier);
+    assert.deepEqual(h.settingWrites.at(-1), {autoTier: tier});
+  }
+  for (const body of [{autoTier: 'fast'}, {autoTier: null}, {}]) {
+    assert.equal((await h.request('auto-tier', body)).status, 400);
+  }
+  assert.equal((await h.request('auto-tier', '{', true)).status, 400);
+  await h.request('logout', {});
+  assert.equal(h.autoTier.get(), 'intelligence');
+  const cleared = await h.request('auto-tier', {autoTier: ''});
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.envelope.value.autoTier, undefined);
+  assert.deepEqual(h.settingWrites.at(-1), [{op: 'unset', path: ['autoTier']}]);
 });
 
 test('pin route persists exact supported ids, deduplicates, rejects invalid input and unsets empty pins', async (t) => {

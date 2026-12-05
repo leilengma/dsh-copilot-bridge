@@ -8,6 +8,7 @@
  * definition, base URL, token and transport of one generation.
  */
 
+import type {CopilotAutoTier} from '../../../shared/contract.ts';
 import {LlmAdapter, LlmError} from '@deepseek-ai/dsh-llm';
 import {
   type GenerateOptions,
@@ -52,6 +53,7 @@ export class BridgeAdapter extends LlmAdapter {
       readonly hidden?: () => readonly string[];
       /** Stable pinned-first list order only; pinning does not affect visibility or resolution. */
       readonly pinned?: () => readonly string[];
+      readonly autoTier?: () => CopilotAutoTier | undefined;
       /** Verified organization preference for this account, not a local route setting. */
       readonly managedModel?: () => string | undefined;
       /** Load image bytes for a vision request; without it image blocks are rejected. */
@@ -137,7 +139,13 @@ export class BridgeAdapter extends LlmAdapter {
     return {
       model: resolvedInfo(definition, this.options.loadImage !== undefined),
       stream: (options) =>
-        streamCall(options, bound, this.tokens, this.options.loadImage),
+        streamCall(
+          options,
+          bound,
+          this.tokens,
+          this.options.loadImage,
+          this.options.autoTier?.(),
+        ),
     };
   }
 

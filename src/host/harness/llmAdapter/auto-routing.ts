@@ -1,5 +1,6 @@
 import {LlmError} from '@deepseek-ai/dsh-llm';
 import {type GenerateOptions} from '@deepseek-ai/dsh-llm';
+import type {CopilotAutoTier} from '../../../shared/contract.ts';
 import {type AccessToken} from '../../auth/access-token.ts';
 import {type AutoCatalogModel} from '../../copilot/live-catalog.ts';
 import {selectCopilotAuto} from '../../copilot/copilot-auto.ts';
@@ -10,6 +11,7 @@ export async function selectAuto(
   auto: AutoCatalogModel,
   token: AccessToken,
   vision: boolean,
+  tier: CopilotAutoTier | undefined,
 ) {
   const hasImage = options.messages.some(
     ({role, content}) =>
@@ -37,6 +39,7 @@ export async function selectAuto(
     prompt.trim() ? prompt : 'Analyze the attached image.',
     hasImage,
     options.signal ?? token.signal,
+    tier,
   );
   const model = auto.candidates.find(({id}) => id === selected.id);
   if (!model || (hasImage && !model.input.includes('image'))) {

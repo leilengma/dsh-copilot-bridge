@@ -8,6 +8,7 @@ import type {UsageDisplay} from '../src/client/account-usage.tsx';
 import type {ModelsTable} from '../src/client/hidden-models-card.tsx';
 import type {ModelsDisplay} from '../src/client/models-page.tsx';
 import type {api} from '../src/client/api.ts';
+import type {RunCredits} from '../src/shared/run-credits.ts';
 
 type TableProps = Parameters<typeof ModelsTable>[0];
 
@@ -29,13 +30,15 @@ const compiled = buildSync({
     import { authRevision } from './src/client/store.ts'
     const slots = []
     const selectedPanels = []
+    const effects = new Map()
+    export const disposeEffect = label => effects.get(label)?.()
     const remoteListeners = new Map()
     const localeSnapshot = { active: 'en', revision: 0 }
     export const setLocale = active => { localeSnapshot.active = active; localeSnapshot.revision++ }
     apply({
       layout: { selectPanel: id => selectedPanels.push(id) },
       locale: { register: () => () => {}, getSnapshot: () => localeSnapshot, subscribe: () => () => {} },
-      effect: f => f(), on: event => { commandHooks.push(event); return () => {} }, remote: { $on: (event, listener) => { remoteListeners.set(event, listener); return () => remoteListeners.delete(event) } },
+      effect: (f, label) => effects.set(label, f()), on: event => { commandHooks.push(event); return () => {} }, remote: { $on: (event, listener) => { remoteListeners.set(event, listener); return () => remoteListeners.delete(event) } },
       commandUi: { decorate: decoration => { commandHooks.push(decoration.name); return () => {} } }, sessions: {},
       slots: { inject: (_name, f) => f(), register: (slot, component) => { slots.push({slot, component}); return () => {} } },
     })
@@ -50,6 +53,20 @@ const compiled = buildSync({
     export const renderUsage = props => renderToStaticMarkup(createElement(UsageDisplay, props))
     export const renderTable = props => renderToStaticMarkup(createElement(ModelsTable, props))
     export const renderModels = props => renderToStaticMarkup(createElement(ModelsDisplay, props))
+    export const renderRunCredits = reading => {
+      const dock = slots.find(({slot}) => slot.name === 'conversation.composer.dock')
+      return dock ? renderToStaticMarkup(createElement(dock.component, {useProjection: (key, select) => {
+        if (key !== 'copilotBridgeRunCredits') throw new Error('unexpected projection: ' + key)
+        return select({sessionTotal: reading, byMessageId: {}})
+      }})) : ''
+    }
+    export const renderReplyCredits = (messageId, byMessageId) => {
+      const seat = slots.find(({slot}) => slot.name === 'conversation.chat.assistant-actions')
+      return seat ? renderToStaticMarkup(createElement(seat.component, {messageId, useProjection: (key, select) => {
+        if (key !== 'copilotBridgeRunCredits') throw new Error('unexpected projection: ' + key)
+        return select(byMessageId === undefined ? undefined : {sessionTotal: null, byMessageId})
+      }})) : ''
+    }
     export const getRevision = authRevision.getSnapshot
     export const subscribeToRevision = authRevision.subscribe
     export const emitRemote = (event, key) => remoteListeners.get(event)?.(key)
@@ -72,10 +89,23 @@ const compiled = buildSync({
 }).outputFiles[0];
 assert.ok(compiled);
 const bundled = {exports: {}};
-new Function('require', 'module', 'exports', compiled.text)(
+const installedStyles = new Set<{textContent: string}>();
+const document = {
+  createElement: (tag: string) => {
+    assert.equal(tag, 'style');
+    const style = {
+      textContent: '',
+      remove: () => installedStyles.delete(style),
+    };
+    return style;
+  },
+  head: {append: (style: {textContent: string}) => installedStyles.add(style)},
+};
+new Function('require', 'module', 'exports', 'document', compiled.text)(
   createRequire(import.meta.url),
   bundled,
   bundled.exports,
+  document,
 );
 const ui = bundled.exports as {
   registrations: Array<{name: string; id?: string; key?: string}>;
@@ -96,6 +126,12 @@ const ui = bundled.exports as {
   dictionaries: Readonly<Record<'en' | 'zh', Readonly<Record<string, string>>>>;
   setLocale: (locale: 'en' | 'zh') => void;
   renderUsage: (props: Parameters<typeof UsageDisplay>[0]) => string;
+  renderRunCredits: (reading?: RunCredits | null) => string;
+  disposeEffect: (label: string) => void;
+  renderReplyCredits: (
+    messageId: string,
+    byMessageId?: Record<string, RunCredits>,
+  ) => string;
 };
 
 const status: TableProps['status'] = {
@@ -171,6 +207,96 @@ test('client has no chat command hooks, session dependencies, or composer login 
     ui.registrations.some((slot) => slot.name === 'conversation.input.overlay'),
     false,
   );
+});
+
+test('assistant action row shows only the reading for its own run', () => {
+  assert.ok(
+    ui.registrations.some(
+      (slot) => slot.name === 'conversation.chat.assistant-actions',
+    ),
+  );
+  const readings = {
+    first: {kind: 'reported', nanoAiu: 1_234_567_890},
+    second: {kind: 'partial', nanoAiu: 500_000_000},
+    third: {kind: 'unavailable'},
+  } satisfies Record<string, RunCredits>;
+  assert.equal(ui.renderReplyCredits('first'), '');
+  assert.equal(ui.renderReplyCredits('other', readings), '');
+  const first = ui.renderReplyCredits('first', readings);
+  assert.match(first, /^<span data-copilot-bridge-reply-credits=""/);
+  assert.match(first, />Credits: 1\.23</);
+  assert.match(first, /title="Run Copilot credits: 1\.23456789"/);
+  assert.doesNotMatch(first, /role="status"/);
+  assert.match(ui.renderReplyCredits('second', readings), />Credits: 0\.5\*</);
+  assert.match(
+    ui.renderReplyCredits('third', readings),
+    /Run Copilot credits unavailable/,
+  );
+});
+
+test('client installs one reply layout stylesheet and removes it on disposal', () => {
+  assert.equal(installedStyles.size, 1);
+  const [style] = installedStyles;
+  assert.ok(style);
+  assert.match(style.textContent, /data-copilot-bridge-reply-credits/);
+  ui.disposeEffect('copilot-bridge: reply credit layout');
+  assert.equal(installedStyles.size, 0);
+});
+
+test('composer dock shows a compact session total with exact usage and completeness available', () => {
+  assert.deepEqual(
+    ui.registrations.find((slot) => slot.name === 'conversation.composer.dock'),
+    {
+      name: 'conversation.composer.dock',
+      id: 'copilot-bridge-credits',
+      key: undefined,
+    },
+  );
+  assert.equal(ui.renderRunCredits(), '');
+  assert.equal(ui.renderRunCredits(null), '');
+  const reported = ui.renderRunCredits({
+    kind: 'reported',
+    nanoAiu: 1_024_487_550,
+  });
+  assert.match(
+    reported,
+    /font-size:calc\(var\(--dsh-content-font-size-secondary, 13px\) - 1px\)/,
+  );
+  assert.match(reported, /aria-hidden="true"[^>]*>Credits: 1\.02</);
+  assert.match(reported, /title="Session Copilot credits: 1\.02448755"/);
+  assert.doesNotMatch(reported, /Last run|data-copilot-bridge-reply-credits/);
+  assert.match(
+    ui.renderRunCredits({kind: 'reported', nanoAiu: 0}),
+    />Credits: 0</,
+  );
+  const tiny = ui.renderRunCredits({kind: 'reported', nanoAiu: 1});
+  assert.match(tiny, />Credits: &lt;0\.01</);
+  assert.match(tiny, /title="Session Copilot credits: 0\.000000001"/);
+  assert.match(
+    ui.renderRunCredits({kind: 'reported', nanoAiu: Number.MAX_SAFE_INTEGER}),
+    /title="Session Copilot credits: 9,007,199\.254740991"/,
+  );
+  const partial = ui.renderRunCredits({
+    kind: 'partial',
+    nanoAiu: 2_500_000_000,
+  });
+  assert.match(partial, />Credits: 2\.5\*</);
+  assert.match(
+    partial,
+    /role="status".*>Session Copilot credits: 2\.5 \(partial\)</,
+  );
+  const unavailable = ui.renderRunCredits({kind: 'unavailable'});
+  assert.match(unavailable, />Credits: —</);
+  assert.match(unavailable, /title="Session Copilot credits unavailable"/);
+  ui.setLocale('zh');
+  try {
+    assert.match(
+      ui.renderRunCredits({kind: 'partial', nanoAiu: 2_500_000_000}),
+      /本会话 Copilot 积分：2\.5（部分）/,
+    );
+  } finally {
+    ui.setLocale('en');
+  }
 });
 
 test('client config belongs to its installed bundle so the host uses package artwork, not an official-item fallback', () => {
@@ -337,9 +463,23 @@ test('Models offers manual refresh and shows catalog loading and retryable error
     busy: false,
     onSave: props.onSave,
     onSavePins: props.onSavePins,
+    onSaveAutoTier: async () => {},
     onRefresh: () => {},
   };
   const ready = ui.renderModels(display);
+  assert.doesNotMatch(ready, /Auto: Optimize for/);
+  const auto = ui.renderModels({
+    ...display,
+    catalog: {
+      status: {...status, autoTier: 'balance'},
+      state: 'ready',
+      models: [{id: 'auto', name: 'Auto'}],
+    },
+  });
+  assert.match(auto, /Auto: Optimize for/);
+  assert.match(auto, /<option value="balance" selected="">Balance<\/option>/);
+  assert.match(auto, /<option value="efficiency">Efficiency<\/option>/);
+  assert.match(auto, /<option value="intelligence">Intelligence<\/option>/);
   assert.match(ready, /<button[^>]*>Refresh<\/button>/);
   assert.match(ready, /Claude Haiku 4.5/);
   assert.match(ready, /Disabled model/);
@@ -385,6 +525,7 @@ test('a failed catalog read remains retryable even when the previous snapshot wa
     loadError: 'Connection interrupted',
     onSave: props.onSave,
     onSavePins: props.onSavePins,
+    onSaveAutoTier: async () => {},
     onRefresh: () => {},
   });
   assert.match(html, /Connection interrupted/);
@@ -458,6 +599,7 @@ test('both locales translate every key and render model discovery states and dis
         busy: false,
         onSave: props.onSave,
         onSavePins: props.onSavePins,
+        onSaveAutoTier: async () => {},
         onRefresh: () => {},
       };
       const html = ui.renderModels(display);
@@ -601,6 +743,7 @@ test('pin failures stay inline in both locales while preserving the confirmed pi
         onRefresh: () => {},
         onSave: props.onSave,
         onSavePins: props.onSavePins,
+        onSaveAutoTier: async () => {},
       });
       assert.match(html, /role="alert"[^>]*>Could not save pins<\/p>/);
       assert.ok(

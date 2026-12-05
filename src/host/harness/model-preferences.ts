@@ -1,4 +1,8 @@
 import {
+  isCopilotAutoTier,
+  type CopilotAutoTier,
+} from '../../shared/contract.ts';
+import {
   InvalidHiddenModelsError,
   validateHiddenModels,
 } from './hidden-models.ts';
@@ -13,7 +17,11 @@ export interface ModelPreferenceStore {
   writeHidden(ids: readonly string[] | undefined): Promise<void>;
   readPinned(): readonly string[];
   writePinned(ids: readonly string[] | undefined): Promise<void>;
+  readAutoTier(): CopilotAutoTier | undefined;
+  writeAutoTier(tier: CopilotAutoTier | undefined): Promise<void>;
 }
+
+export class InvalidAutoTierError extends Error {}
 
 /** Account-specific picker preferences. An unknown catalog differs from a known, empty catalog. */
 export class ModelPreferences {
@@ -35,7 +43,9 @@ export class ModelPreferences {
     const known = this.knownIds();
     const available =
       known === undefined ? undefined : [...new Set(known)].sort();
+    const autoTier = this.store.readAutoTier();
     return {
+      ...(autoTier === undefined ? {} : {autoTier}),
       hiddenModels: [...new Set(this.store.readHidden())].filter(
         (id) => !available || available.includes(id),
       ),
@@ -70,6 +80,20 @@ export class ModelPreferences {
       );
     }
     await this.store.writePinned(pinned.length ? pinned : undefined);
+  }
+
+  async setAutoTier(input: unknown): Promise<void> {
+    if (input !== '' && !isCopilotAutoTier(input)) {
+      throw new InvalidAutoTierError(
+        'autoTier must be efficiency, balance, intelligence, or an empty string',
+      );
+    }
+    if (!this.store.writable()) {
+      throw new Error(
+        'saving the Auto tier needs the settings service and a profile entry',
+      );
+    }
+    await this.store.writeAutoTier(input === '' ? undefined : input);
   }
 
   async reset(signal?: AbortSignal): Promise<void> {

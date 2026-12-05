@@ -116,6 +116,44 @@ test('Auto selects on dispatch and forwards the selected model and session token
   assert.equal(chat?.headers.get('copilot-session-token'), 'router-session');
 });
 
+test('Auto sends the current profile tier only to the routing endpoint', async (t) => {
+  const choose = () =>
+    Response.json({
+      selected_model: {id: 'gpt-6'},
+      session_token: 'router-session',
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+    });
+  const http = fakeFetch(
+    t,
+    choose,
+    sse(responsesText('routed')),
+    choose,
+    sse(responsesText('routed')),
+    sse(responsesText('manual')),
+  );
+  const preference: {tier: 'efficiency' | 'intelligence'} = {
+    tier: 'efficiency',
+  };
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    autoTier: () => preference.tier,
+  });
+  await collect(instance.stream(request('auto')));
+  preference.tier = 'intelligence';
+  await collect(instance.stream(request('auto')));
+  await collect(instance.stream(request('gpt-6')));
+  assert.deepEqual(
+    http.requests.map(({url, body}) => [new URL(url).pathname, body.tier]),
+    [
+      ['/auto', 'efficiency'],
+      ['/responses', undefined],
+      ['/auto', 'intelligence'],
+      ['/responses', undefined],
+      ['/responses', undefined],
+    ],
+  );
+});
+
 test('Auto rejects outside-pool models and expired sessions without sending chat', async (t) => {
   for (const [id, expires_at] of [
     ['gpt-6', 1],
@@ -735,6 +773,54 @@ test('input modalities: image only for vision models with an image loader, never
 });
 
 // --- wire requests ---------------------------------------------------------------
+test('keeps Copilot-reported credits separate from token usage on all three streaming protocols', async (t) => {
+  const billing = {total_nano_aiu: 3_250_000_000, irrelevant: 'not persisted'};
+  fakeFetch(
+    t,
+    sse(
+      responsesText('ok').map((event) =>
+        event.type === 'response.completed'
+          ? {...event, copilot_usage: billing}
+          : event,
+      ),
+    ),
+    sse(
+      anthropicText('ok').map((event) =>
+        event.type === 'message_delta'
+          ? {...event, copilot_usage: billing}
+          : event,
+      ),
+    ),
+    sse(
+      completionsText('gemini-3-pro', 'ok').map((event) =>
+        event.usage
+          ? {...event, usage: {...event.usage, copilot_usage: billing}}
+          : event,
+      ),
+      true,
+    ),
+  );
+  const {instance} = adapter();
+  for (const model of ['mai-code-2', 'claude-sonnet-5', 'gemini-3-pro']) {
+    const chunks = await collect(instance.stream(request(model)));
+    const finish = chunks.at(-1);
+    assert.equal(finish?.type, 'finish');
+    assert.deepEqual(finish.reason, {kind: 'stop'});
+    const response = finish.replayState?.response;
+    assert.ok(
+      typeof response === 'object' &&
+        response !== null &&
+        'copilotNanoAiu' in response,
+    );
+    assert.equal(response.copilotNanoAiu, 3_250_000_000);
+    assert.doesNotMatch(JSON.stringify(chunks), /irrelevant|not persisted/);
+    assert.doesNotMatch(
+      JSON.stringify(chunks.find(({type}) => type === 'usage')),
+      /copilot|3250000000/,
+    );
+  }
+});
+
 test('mai-code-2 streams over the Responses endpoint with Copilot auth, attribution and exact model ID', async (t) => {
   const http = fakeFetch(t, sse(responsesText('Hi!')));
   const {instance} = adapter();

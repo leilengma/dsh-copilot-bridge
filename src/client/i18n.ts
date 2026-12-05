@@ -30,6 +30,13 @@ const EN = {
   pendingHint:
     'This page updates automatically after authorization. You never need to paste a token here.',
   signedInAt: 'Signed in at {host}.',
+  creditsShort: 'Credits: {amount}',
+  sessionCredits: 'Session Copilot credits: {amount}',
+  sessionCreditsPartial: 'Session Copilot credits: {amount} (partial)',
+  sessionCreditsUnavailable: 'Session Copilot credits unavailable',
+  replyCredits: 'Run Copilot credits: {amount}',
+  replyCreditsPartial: 'Run Copilot credits: {amount} (partial)',
+  replyCreditsUnavailable: 'Run Copilot credits unavailable',
   usageTitle: 'Account usage',
   usageCredits: 'Credits',
   usageRequests: 'Premium requests',
@@ -59,6 +66,13 @@ const EN = {
   pinModel: 'Pin model {id}',
   unpinModel: 'Unpin model {id}',
   modelName: 'Name',
+  autoOptimizeFor: 'Auto: Optimize for',
+  autoTierDefault: 'Provider default',
+  autoTier_efficiency: 'Efficiency',
+  autoTier_balance: 'Balance',
+  autoTier_intelligence: 'Intelligence',
+  autoTierHint:
+    'Efficiency prioritizes lower cost, Balance weighs cost, quality, and latency, and Intelligence prioritizes quality. Applies to Auto in this profile.',
   contextSize: 'Context size',
   capabilities: 'Capabilities',
   modelCost: 'Cost (Credits per 1M tokens)',
@@ -90,7 +104,7 @@ const EN = {
   hideModel: 'Hide {id}',
   noMatchingModels: 'No matching models',
   hiddenModelsReadOnly:
-    "This profile cannot save settings from here (no settings service or profile entry). Set hiddenModels and pinnedModels in the profile's cordis.patch.yml instead.",
+    "This profile cannot save settings from here (no settings service or profile entry). Set hiddenModels, pinnedModels, and autoTier in the profile's cordis.patch.yml instead.",
   hiddenModelsWarning:
     'Hidden models are removed from the picker, but remain available to sessions already using them.',
   pluginVersion: 'Plugin version:',
@@ -146,6 +160,13 @@ const ZH: Dictionary = {
   copied: '已复制',
   pendingHint: '完成授权后本页会自动更新；无需在此粘贴任何 token。',
   signedInAt: '已在 {host} 登录。',
+  creditsShort: '积分：{amount}',
+  sessionCredits: '本会话 Copilot 积分：{amount}',
+  sessionCreditsPartial: '本会话 Copilot 积分：{amount}（部分）',
+  sessionCreditsUnavailable: '本会话 Copilot 积分不可用',
+  replyCredits: '本次运行 Copilot 积分：{amount}',
+  replyCreditsPartial: '本次运行 Copilot 积分：{amount}（部分）',
+  replyCreditsUnavailable: '本次运行 Copilot 积分不可用',
   usageTitle: '账号用量',
   usageCredits: '积分',
   usageRequests: '高级请求',
@@ -174,6 +195,13 @@ const ZH: Dictionary = {
   pinModel: '置顶模型 {id}',
   unpinModel: '取消置顶模型 {id}',
   modelName: '名称',
+  autoOptimizeFor: '自动选型：优化目标',
+  autoTierDefault: '提供商默认设置',
+  autoTier_efficiency: '效率',
+  autoTier_balance: '平衡',
+  autoTier_intelligence: '智能',
+  autoTierHint:
+    '效率优先降低费用，平衡兼顾费用、质量和延迟，智能优先保证质量。适用于此配置档中的自动选型。',
   contextSize: '上下文大小',
   capabilities: '能力',
   modelCost: '费用（积分 / 百万 token）',
@@ -244,12 +272,16 @@ export function bindLocale(locale: LocaleRuntime): void {
   runtime = locale;
 }
 
+export function activeLocale(): 'en' | 'zh' {
+  return runtime?.getSnapshot().active === 'zh' ? 'zh' : 'en';
+}
+
 /** Localized text with `{name}` placeholders filled; unknown locales fall back to English. */
 export function text(
   key: TextKey,
   params?: Readonly<Record<string, string | number>>,
 ): string {
-  const template = (runtime?.getSnapshot().active === 'zh' ? ZH : EN)[key];
+  const template = DICTIONARIES[activeLocale()][key];
   if (params === undefined) {
     return template;
   }

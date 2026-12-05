@@ -18,7 +18,7 @@ test('pi-ai is a build-time dependency, not an installed plugin dependency', () 
   assert.deepEqual(lock.packages[''].devDependencies, pkg.devDependencies);
 });
 
-test('the shipped host bundle needs only Harness modules, undici and Node builtins', async () => {
+test('the shipped host bundle needs only Harness modules, declared dependencies and Node builtins', async () => {
   const result = await build({
     absWorkingDir: new URL('..', import.meta.url).pathname,
     entryPoints: ['lib/index.js'],
@@ -39,7 +39,7 @@ test('the shipped host bundle needs only Harness modules, undici and Node builti
   for (const item of imports) {
     assert.ok(
       item.path.startsWith('@deepseek-ai/') ||
-        item.path === 'undici' ||
+        Object.hasOwn(pkg.dependencies, item.path) ||
         builtinModules.includes(item.path.replace(/^node:/, '')),
       `unbundled runtime dependency: ${item.path}`,
     );

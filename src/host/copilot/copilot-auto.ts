@@ -1,4 +1,5 @@
 import {attributionHeaders, LlmError} from '@deepseek-ai/dsh-llm';
+import type {CopilotAutoTier} from '../../shared/contract.ts';
 import type {AccessToken} from '../auth/access-token.ts';
 import {
   COPILOT_AUTO_API_VERSION,
@@ -14,6 +15,7 @@ export async function selectCopilotAuto(
   prompt: string,
   hasImage: boolean,
   signal: AbortSignal,
+  tier?: CopilotAutoTier,
 ): Promise<{
   readonly id: string;
   readonly sessionToken: string;
@@ -46,7 +48,11 @@ export async function selectCopilotAuto(
         Authorization: `Bearer ${access.token}`,
         ...attributionHeaders(),
       },
-      body: JSON.stringify({prompt, ...(hasImage ? {has_image: true} : {})}),
+      body: JSON.stringify({
+        prompt,
+        ...(hasImage ? {has_image: true} : {}),
+        ...(tier === undefined ? {} : {tier}),
+      }),
       redirect: 'error',
       signal: requestSignal,
     });

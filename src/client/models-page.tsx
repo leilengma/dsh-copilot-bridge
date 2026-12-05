@@ -1,6 +1,12 @@
-import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {useEffect, useId, useRef, useState, useSyncExternalStore} from 'react';
 import {Button} from '@deepseek-ai/dsh-client-ui-primitives';
-import type {AuthStatus, ModelCatalog} from '../shared/contract.ts';
+import {
+  COPILOT_AUTO_TIERS,
+  isCopilotAutoTier,
+  type AuthStatus,
+  type CopilotAutoTier,
+  type ModelCatalog,
+} from '../shared/contract.ts';
 import {api, errorMessage} from './api.ts';
 import {ModelsTable} from './hidden-models-card.tsx';
 import {text, useLocaleRevision} from './i18n.ts';
@@ -18,6 +24,7 @@ export function ModelsDisplay({
   onRefresh,
   onSave,
   onSavePins,
+  onSaveAutoTier,
 }: {
   readonly catalog: ModelCatalog | undefined;
   readonly loading: boolean;
@@ -27,8 +34,10 @@ export function ModelsDisplay({
   readonly onRefresh: () => void;
   readonly onSave: (ids: readonly string[]) => Promise<void>;
   readonly onSavePins: (ids: readonly string[]) => Promise<void>;
+  readonly onSaveAutoTier: (tier: CopilotAutoTier | '') => Promise<void>;
 }) {
   useLocaleRevision();
+  const autoTierHint = useId();
   const status = catalog?.status;
   const error =
     loadError ??
@@ -83,6 +92,38 @@ export function ModelsDisplay({
       catalog !== undefined &&
       (catalog.models.length > 0 || catalog.state === 'ready') ? (
         <>
+          {catalog.models.some(
+            ({id, disabledReason}) =>
+              id === 'auto' && disabledReason === undefined,
+          ) ? (
+            <div style={css.card}>
+              <label style={css.row}>
+                <span style={css.subtitle}>{text('autoOptimizeFor')}</span>
+                <select
+                  style={css.select}
+                  aria-describedby={autoTierHint}
+                  value={status.autoTier ?? ''}
+                  disabled={busy || discovering || !status.configWritable}
+                  onChange={(event) => {
+                    const tier = event.currentTarget.value;
+                    if (tier === '' || isCopilotAutoTier(tier)) {
+                      void onSaveAutoTier(tier);
+                    }
+                  }}
+                >
+                  <option value=''>{text('autoTierDefault')}</option>
+                  {COPILOT_AUTO_TIERS.map((tier) => (
+                    <option key={tier} value={tier}>
+                      {text(`autoTier_${tier}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p id={autoTierHint} style={css.hint}>
+                {text('autoTierHint')}
+              </p>
+            </div>
+          ) : null}
           <ModelsTable
             status={status}
             models={catalog.models}
@@ -170,10 +211,7 @@ export function CopilotModelsPage({
     };
   }, [revision, retry, busy, onStatusChange]);
 
-  const save = async (
-    ids: readonly string[],
-    preference: 'hidden' | 'pinned',
-  ) => {
+  const save = async (persist: () => Promise<AuthStatus>) => {
     // Also guard the interval before React commits disabled buttons.
     if (saving.current) {
       return;
@@ -185,9 +223,7 @@ export function CopilotModelsPage({
     setBusy(true);
     setSaveError(undefined);
     try {
-      const status = await (preference === 'hidden'
-        ? api.setHiddenModels(ids)
-        : api.setPinnedModels(ids));
+      const status = await persist();
       if (!current()) {
         return;
       }
@@ -225,8 +261,9 @@ export function CopilotModelsPage({
       loadError={loadError}
       saveError={saveError}
       onRefresh={refresh}
-      onSave={(ids) => save(ids, 'hidden')}
-      onSavePins={(ids) => save(ids, 'pinned')}
+      onSave={(ids) => save(() => api.setHiddenModels(ids))}
+      onSavePins={(ids) => save(() => api.setPinnedModels(ids))}
+      onSaveAutoTier={(tier) => save(() => api.setAutoTier(tier))}
     />
   );
 }

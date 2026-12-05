@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- Choose **Efficiency**, **Balance**, or **Intelligence** for Copilot Auto under **GitHub Copilot → Models**. **Provider default** leaves routing unchanged.
+- See Copilot credits for each run immediately before **Usage** in the assistant reply's action row on Harness 0.2.2-rc.5. Hover over **Credits** for the exact reported amount and whether the total is partial or unavailable.
+
 ### Fixed
 
 - Model discovery can retry after token lookup throws synchronously instead of repeatedly returning the same failed request.
 
 ### Changed
 
+- Show a compact session-wide Copilot credit total in the composer footer, separate from the per-run badge.
 - Separate host sign-in, token refresh, catalog discovery, and model preferences into services with explicit lifecycles. Group host code by authentication, Copilot APIs, and Harness integration.
 - Split the Harness LLM adapter into modules for model preparation, transcript conversion, stream execution, and output mapping. Streaming cancellation and the rule to retry a 401 only before the first chunk remain unchanged.
 

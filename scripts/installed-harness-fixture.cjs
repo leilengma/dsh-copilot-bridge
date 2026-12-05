@@ -32,6 +32,7 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
   const originalConnect = net.Socket.prototype.connect
   const unexpectedNetwork = []
   const requests = []
+  const managedSettingsUrl = 'https://api.github.com/copilot_internal/managed_settings'
   const rejectNetwork = kind => {
     unexpectedNetwork.push(kind)
     throw new Error(`unexpected network: ${kind}`)
@@ -46,13 +47,17 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
       'https://api.individual.githubcopilot.com/models',
     ]
     const fixture = inference.get(url.split('?')[0])
-    if (!allowed.includes(url) && !fixture) return rejectNetwork('non-fixture fetch')
-    requests.push(url)
+    if (!allowed.includes(url) && url !== managedSettingsUrl && !fixture) return rejectNetwork('non-fixture fetch')
+    if (url !== managedSettingsUrl) requests.push(url)
     assert.equal(init?.method ?? 'GET', fixture ? 'POST' : 'GET')
     assert.equal(init.redirect, 'error')
     assert.equal(init.signal.aborted, false)
     const headers = new Headers(init.headers)
     assert.match(headers.get('user-agent'), /^deepseek-harness\//)
+    if (url === managedSettingsUrl) {
+      assert.equal(headers.get('authorization'), 'Bearer fixture-bridge-oauth')
+      return Response.json({ model: 'unmanaged' })
+    }
     if (url === allowed[0]) {
       assert.ok(headers.get('authorization') === 'Bearer fixture-bridge-oauth', 'exchange must use only the bridge fixture credential')
       return Response.json({ token: 'fixture-copilot-access', expires_at: Date.now() / 1000 + 3600,
