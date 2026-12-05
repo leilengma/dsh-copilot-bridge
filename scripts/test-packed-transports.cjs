@@ -77,8 +77,12 @@ async function main() {
     const session = Session.create(SessionId('credits-fixture'))
     const readCredits = () => projections.snapshot(session).values[creditsKey]
     const entryId = await h.mount()
-    assert.equal(readCredits(), null, 'the installed projection starts without a reading')
+    const empty = { sessionTotal: null, byMessageId: {} }
+    assert.deepEqual(readCredits(), empty, 'the installed projection starts without a reading')
     assert.ok(!projections.summaryKeys().has(creditsKey))
+    const replyIds = []
+    const firstRun = { kind: 'reported', nanoAiu: 2_500_000_000 }
+    const secondRun = { kind: 'reported', nanoAiu: 1_250_000_000 }
     for (const [index, model] of catalog.data.entries()) {
       // Put the first two calls in one run and the third call in a later run.
       const turn = index < 2 ? 1 : 2
@@ -93,29 +97,36 @@ async function main() {
       const replayState = chunks.at(-1).replayState
       assert.equal(replayState.response.model, model.id)
       assert.equal(replayState.response.copilotNanoAiu, billing.total_nano_aiu)
-      session.append('assistant/message', { turn, step: index, stream: [], message: createAssistantMessage({
+      const message = createAssistantMessage({
         content: [{ type: 'text', text }], source: { provider: BRIDGE, model: model.id, replayState },
-      }) }, { surfaceOp: 'append' })
-      assert.deepEqual(readCredits(), turn === 1 ? null : { kind: 'reported', nanoAiu: 2_500_000_000 },
-        'credit increments must not publish before their turn ends')
+      })
+      replyIds.push(message.id)
+      session.append('assistant/message', { turn, step: index, stream: [], message }, { surfaceOp: 'append' })
+      assert.deepEqual(readCredits(), turn === 1 ? empty : {
+        sessionTotal: firstRun, byMessageId: { [replyIds[1]]: firstRun },
+      }, 'neither reading may change before its turn ends')
       if (index !== 0) session.append('turn/end', { turn, reason: { kind: 'completed' } })
       console.log(`PASS: packed ${model.id} streams through public transport with fixture HTTP`)
     }
     assert.equal(h.requests.length, 5, 'one exchange/discovery plus exactly three inference fixtures')
-    const total = { kind: 'reported', nanoAiu: 3_750_000_000 }
-    assert.deepEqual(readCredits(), total)
+    const readings = {
+      sessionTotal: { kind: 'reported', nanoAiu: 3_750_000_000 },
+      byMessageId: { [replyIds[1]]: firstRun, [replyIds[2]]: secondRun },
+    }
+    assert.deepEqual(readCredits(), readings)
     const { SessionLogOffset } = h.load('dsh-session')
     const fromStart = SessionLogOffset(0)
     const oldCheckpoint = { [creditsKey]: {
-      ver: 1, seq: projections.snapshot(session).asOfSeq, val: { lastRun: { kind: 'reported', nanoAiu: 1_250_000_000 }, current: null },
+      ver: 2, seq: projections.snapshot(session).asOfSeq,
+      val: { sessionTotal: readings.sessionTotal, inheritedEventCount: 0, current: null },
     } }
-    assert.equal(projections.restoreFloor(oldCheckpoint), fromStart, 'the old last-run checkpoint must invalidate')
+    assert.equal(projections.restoreFloor(oldCheckpoint), fromStart, 'the session-total-only checkpoint must invalidate')
     assert.deepEqual(projections.restore(oldCheckpoint, session.snapshotEvents(), fromStart, session.header,
-      session.inheritedEventCount).snapshot.values[creditsKey], total, 'restore the full session total, not the old last run')
+      session.inheritedEventCount).snapshot.values[creditsKey], readings, 'restore both the session total and reply readings')
     await h.assertNativeUnchanged()
     await h.loader.resolve(entryId).fiber.dispose()
     assert.equal(readCredits(), undefined, 'unload must remove the projection')
-    console.log('PASS: installed projection accumulates settled runs, rebuilds old checkpoints, and unloads with the plugin')
+    console.log('PASS: installed projection accumulates session credits, pairs run credits with closing replies, rebuilds old checkpoints, and unloads with the plugin')
   } finally {
     try { await h?.close() } finally { peers.deregister() }
   }

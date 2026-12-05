@@ -29,9 +29,10 @@ function assistant(
   step: number,
   cost?: number,
   provider = 'copilot-bridge',
+  text = 'reply',
 ): SessionEvent<'assistant/message'> {
   const message = createAssistantMessage({
-    content: [],
+    content: [{type: 'text', text}],
     source: {
       provider,
       model: 'auto',
@@ -57,7 +58,82 @@ function fold(events: readonly SessionEvent[], inheritedCount = 0) {
   return stateSchema.parse(JSON.parse(JSON.stringify(state)));
 }
 
-const view = runCreditsProjection.wire.view;
+const readCredits = runCreditsProjection.wire.view;
+const view = (state: ReturnType<typeof fold>) =>
+  readCredits(state).sessionTotal;
+
+test('keeps each settled run on its closing reply without showing costs on intermediate steps', () => {
+  const first = assistant(1, 1, 1_200_000_000);
+  const reply = assistant(1, 2, 550_000_000, 'native');
+  const last = assistant(1, 3, 200_000_000, 'copilot-bridge', '  ');
+  const secondReply = assistant(2, 1, 0);
+  const nativeReply = assistant(3, 1, 10_000_000_000, 'native');
+  const firstRun = [start(1), first, reply, last];
+  assert.deepEqual(readCredits(fold(firstRun)).byMessageId, {});
+  assert.deepEqual(
+    readCredits(fold([...firstRun, end(1), start(2), secondReply])).byMessageId,
+    {[reply.data.message.id]: {kind: 'reported', nanoAiu: 1_400_000_000}},
+  );
+  assert.deepEqual(
+    readCredits(
+      fold([
+        ...firstRun,
+        end(1),
+        start(2),
+        secondReply,
+        end(2),
+        start(3),
+        nativeReply,
+        end(3),
+      ]),
+    ).byMessageId,
+    {
+      [reply.data.message.id]: {kind: 'reported', nanoAiu: 1_400_000_000},
+      [secondReply.data.message.id]: {kind: 'reported', nanoAiu: 0},
+    },
+  );
+});
+
+test('a transcript replacement neither receives a badge nor adds another charge', () => {
+  const original = assistant(1, 1, 1_200_000_000);
+  const originalSeq = SessionSeq(1);
+  const replacement: SessionEvent<'assistant/message'> = {
+    ...assistant(1, 1, 900_000_000),
+    surfaceOp: {op: 'replace', startSeq: originalSeq, endSeq: originalSeq},
+  };
+  const {sessionTotal, byMessageId} = readCredits(
+    fold([start(1), original, replacement, end(1)]),
+  );
+  const reported = {kind: 'reported', nanoAiu: 1_200_000_000};
+  assert.deepEqual(sessionTotal, reported);
+  assert.deepEqual(byMessageId, {[original.data.message.id]: reported});
+});
+
+test('keeps per-run missing and partial statuses local to the reply', () => {
+  const missing = assistant(1, 1);
+  const known = assistant(2, 1, 120_000_000);
+  const partial = assistant(2, 2);
+  const noReply = assistant(3, 1, 50_000_000, 'copilot-bridge', '');
+  const {sessionTotal, byMessageId} = readCredits(
+    fold([
+      start(1),
+      missing,
+      end(1),
+      start(2),
+      known,
+      partial,
+      end(2),
+      start(3),
+      noReply,
+      end(3),
+    ]),
+  );
+  assert.deepEqual(byMessageId, {
+    [missing.data.message.id]: {kind: 'unavailable'},
+    [partial.data.message.id]: {kind: 'partial', nanoAiu: 120_000_000},
+  });
+  assert.deepEqual(sessionTotal, {kind: 'partial', nanoAiu: 170_000_000});
+});
 
 test('accumulates bridge steps across runs, publishing each increment only after its turn ends', () => {
   const events = [

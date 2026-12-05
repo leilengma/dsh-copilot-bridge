@@ -64,7 +64,7 @@ Policy sources: Anthropic's [thinking configuration table](https://platform.clau
 
 While signed in, **Account** shows usage directly beneath **Signed in at …**: percentage used, progress and the provider's reset time. Hover or keyboard-focus the percentage for exact used / total credits (or requests on request-based plans). Unlimited and unavailable quotas are labelled rather than displayed as zero.
 
-The chat footer shows **Credits** beside Harness's context meter. This is the session total: it adds the credits GitHub reported across settled bridge runs, including model calls after tool use. Hover for the full reported precision and status. An asterisk marks a partial total (some usage is missing); a dash means no usage was reported. This is separate from the token meter and account quota. The bridge does not estimate credits from tokens or include calls from other providers or forked-in history.
+The assistant reply's action row shows **Credits** for that run alongside Harness's token usage. It adds the credits GitHub reported across the run's bridge model calls, including calls after tool use. The composer footer keeps a separate session total beside the context meter. Hover either reading for full precision and status. An asterisk marks a partial total (some usage is missing); a dash means no usage was reported. The bridge does not estimate credits from tokens or include calls from other providers or forked-in history.
 
 Usage refreshes when Account opens or credentials change. The **Refresh usage** icon fetches a fresh snapshot; there is no continuous polling. Harness does not currently expose per-response quota headers to plugins, so usage is not live-updated after every model request.
 

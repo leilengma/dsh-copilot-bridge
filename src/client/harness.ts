@@ -9,11 +9,18 @@
  */
 
 import type {ComponentType} from 'react';
-import type {RUN_CREDITS_KEY, RunCredits} from '../shared/run-credits.ts';
+import type {RUN_CREDITS_KEY, SessionCredits} from '../shared/run-credits.ts';
 
-/** Session-bound framework hook supplied by the composer slot. */
-export interface RunCreditsDockProps {
-  useProjection(key: typeof RUN_CREDITS_KEY): RunCredits | null | undefined;
+/** Session-bound projection selector supplied by Harness to both credit slots. */
+export interface CreditsProjectionProps {
+  useProjection<T>(
+    key: typeof RUN_CREDITS_KEY,
+    select: (value: SessionCredits | undefined) => T,
+  ): T;
+}
+
+export interface AssistantRunCreditsProps extends CreditsProjectionProps {
+  readonly messageId: string;
 }
 
 /** Unregister or tear down a client integration. */
@@ -65,7 +72,15 @@ export interface SlotRegistry {
       readonly name: 'conversation.composer.dock';
       readonly id: string;
     },
-    component: ComponentType<RunCreditsDockProps>,
+    component: ComponentType<CreditsProjectionProps>,
+  ): Dispose;
+  register(
+    slot: {
+      readonly name: 'conversation.chat.assistant-actions';
+      readonly id: string;
+      readonly order: number;
+    },
+    component: ComponentType<AssistantRunCreditsProps>,
   ): Dispose;
   /** Run `register` whenever the named slot becomes available; its disposer runs when the slot goes away. */
   inject(name: string, register: () => Dispose): void;

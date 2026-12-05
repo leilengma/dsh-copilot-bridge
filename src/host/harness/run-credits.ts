@@ -6,14 +6,16 @@ import {isNanoAiu} from '../copilot/copilot-billing.ts';
 import {copilotReplayNanoAiu} from './llmAdapter/replay.ts';
 
 const nanoAiu = z.int().nonnegative();
-const viewSchema = z
-  .union([
-    z.object({kind: z.enum(['reported', 'partial']), nanoAiu}),
-    z.object({kind: z.literal('unavailable')}),
-  ])
-  .nullable();
+const readingSchema = z.union([
+  z.object({kind: z.enum(['reported', 'partial']), nanoAiu}),
+  z.object({kind: z.literal('unavailable')}),
+]);
+const viewSchema = z.object({
+  sessionTotal: readingSchema.nullable(),
+  byMessageId: z.record(z.string(), readingSchema),
+});
 const stateSchema = z.object({
-  sessionTotal: viewSchema,
+  readings: viewSchema,
   inheritedEventCount: z.int().nonnegative(),
   current: z
     .object({
@@ -21,6 +23,7 @@ const stateSchema = z.object({
       sawBridge: z.boolean(),
       incomplete: z.boolean(),
       total: nanoAiu.nullable(),
+      closingMessageId: z.string().optional(),
     })
     .nullable(),
 });
@@ -56,9 +59,9 @@ function accumulate(
 export const runCreditsProjection = {
   key: RUN_CREDITS_KEY,
   stateSchema,
-  stateVersion: 2,
+  stateVersion: 3,
   init: (_header, inheritedEventCount): RunCreditsState => ({
-    sessionTotal: null,
+    readings: {sessionTotal: null, byMessageId: {}},
     inheritedEventCount,
     current: null,
   }),
@@ -86,9 +89,20 @@ export const runCreditsProjection = {
         if (event.data.turn !== current.turn || event.surfaceOp !== 'append') {
           return state;
         }
-        const {source} = event.data.message;
+        const {source, content, id} = event.data.message;
+        // Harness places assistant actions on the last finalized message with text.
+        const closingMessageId = content.some(
+          (block) => block.type === 'text' && block.text.trim() !== '',
+        )
+          ? id
+          : current.closingMessageId;
         if (source.provider !== BRIDGE_PROVIDER) {
-          return state;
+          return closingMessageId === current.closingMessageId
+            ? state
+            : {
+                ...state,
+                current: {...current, closingMessageId},
+              };
         }
         const amount = copilotReplayNanoAiu(source.replayState);
         const total =
@@ -99,6 +113,7 @@ export const runCreditsProjection = {
           current: {
             ...current,
             sawBridge: true,
+            closingMessageId,
             incomplete:
               current.incomplete || !valid || event.data.interrupted === true,
             total: valid ? total : current.total,
@@ -120,13 +135,24 @@ export const runCreditsProjection = {
         }
         const incomplete =
           current.incomplete || (kind !== 'completed' && kind !== 'max-tokens');
+        const {closingMessageId} = current;
+        const {byMessageId, sessionTotal} = state.readings;
         return {
           ...state,
-          sessionTotal: accumulate(
-            state.sessionTotal,
-            current.total,
-            incomplete,
-          ),
+          readings: {
+            sessionTotal: accumulate(sessionTotal, current.total, incomplete),
+            byMessageId:
+              closingMessageId === undefined
+                ? byMessageId
+                : {
+                    ...byMessageId,
+                    [closingMessageId]: accumulate(
+                      null,
+                      current.total,
+                      incomplete,
+                    ),
+                  },
+          },
           current: null,
         };
       }
@@ -134,5 +160,5 @@ export const runCreditsProjection = {
         return state;
     }
   },
-  wire: {viewSchema, view: (state) => state.sessionTotal, summary: false},
+  wire: {viewSchema, view: (state) => state.readings, summary: false},
 } satisfies ProjectionDefinition<typeof RUN_CREDITS_KEY, RunCreditsState>;

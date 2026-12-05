@@ -7,8 +7,13 @@ export type RunCredits =
   | {readonly kind: 'reported' | 'partial'; readonly nanoAiu: number}
   | {readonly kind: 'unavailable'};
 
+export interface SessionCredits {
+  readonly sessionTotal: RunCredits | null;
+  readonly byMessageId: Readonly<Partial<Record<string, RunCredits>>>;
+}
+
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
-    [RUN_CREDITS_KEY]: SessionProjectionSummaryExcluded<RunCredits> | null;
+    [RUN_CREDITS_KEY]: SessionProjectionSummaryExcluded<SessionCredits>;
   }
 }

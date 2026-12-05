@@ -3,7 +3,10 @@ import {
   RUN_CREDITS_KEY,
   type RunCredits,
 } from '../shared/run-credits.ts';
-import type {RunCreditsDockProps} from './harness.ts';
+import type {
+  AssistantRunCreditsProps,
+  CreditsProjectionProps,
+} from './harness.ts';
 import {activeLocale, text, useLocaleRevision} from './i18n.ts';
 
 const creditDecimals = 9;
@@ -18,11 +21,11 @@ const creditsFormat = {
   },
 };
 
-function creditLabels(reading: RunCredits) {
+function creditLabels(reading: RunCredits, scope: 'session' | 'reply') {
   if (reading.kind === 'unavailable') {
     return {
       short: text('creditsShort', {amount: '—'}),
-      full: text('sessionCreditsUnavailable'),
+      full: text(`${scope}CreditsUnavailable`),
     };
   }
   const format = creditsFormat[activeLocale()];
@@ -36,26 +39,34 @@ function creditLabels(reading: RunCredits) {
       : format.compact.format(creditValue);
   return {
     short: text('creditsShort', {amount: partial ? `${compact}*` : compact}),
-    full: text(partial ? 'sessionCreditsPartial' : 'sessionCredits', {
+    full: text(partial ? `${scope}CreditsPartial` : `${scope}Credits`, {
       amount: format.full.format(creditValue),
     }),
   };
 }
 
-export function RunCreditsDock({useProjection}: RunCreditsDockProps) {
-  const reading = useProjection(RUN_CREDITS_KEY);
+function CreditsBadge({
+  reading,
+  scope,
+}: {
+  reading: RunCredits | null | undefined;
+  scope: 'session' | 'reply';
+}) {
   useLocaleRevision();
   if (reading === undefined || reading === null) {
     return null;
   }
-  const {short, full} = creditLabels(reading);
+  const {short, full} = creditLabels(reading, scope);
   return (
     <span
       style={{
         color: 'var(--dsw-alias-label-tertiary, inherit)',
         fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
         fontVariantNumeric: 'tabular-nums',
-        lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
+        lineHeight:
+          scope === 'reply'
+            ? 'calc(24px + var(--dsh-content-font-delta, 0px))'
+            : 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
         position: 'relative',
         whiteSpace: 'nowrap',
       }}
@@ -64,7 +75,7 @@ export function RunCreditsDock({useProjection}: RunCreditsDockProps) {
         {short}
       </span>
       <span
-        role='status'
+        role={scope === 'session' ? 'status' : undefined}
         style={{
           position: 'absolute',
           width: 1,
@@ -77,4 +88,23 @@ export function RunCreditsDock({useProjection}: RunCreditsDockProps) {
       </span>
     </span>
   );
+}
+
+export function SessionCreditsDock({useProjection}: CreditsProjectionProps) {
+  const reading = useProjection(
+    RUN_CREDITS_KEY,
+    (value) => value?.sessionTotal,
+  );
+  return <CreditsBadge reading={reading} scope='session' />;
+}
+
+export function AssistantRunCredits({
+  messageId,
+  useProjection,
+}: AssistantRunCreditsProps) {
+  const reading = useProjection(
+    RUN_CREDITS_KEY,
+    (value) => value?.byMessageId?.[messageId],
+  );
+  return <CreditsBadge reading={reading} scope='reply' />;
 }

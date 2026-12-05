@@ -53,9 +53,16 @@ const compiled = buildSync({
     export const renderModels = props => renderToStaticMarkup(createElement(ModelsDisplay, props))
     export const renderRunCredits = reading => {
       const dock = slots.find(({slot}) => slot.name === 'conversation.composer.dock')
-      return dock ? renderToStaticMarkup(createElement(dock.component, {useProjection: key => {
+      return dock ? renderToStaticMarkup(createElement(dock.component, {useProjection: (key, select) => {
         if (key !== 'copilotBridgeRunCredits') throw new Error('unexpected projection: ' + key)
-        return reading
+        return select({sessionTotal: reading, byMessageId: {}})
+      }})) : ''
+    }
+    export const renderReplyCredits = (messageId, byMessageId) => {
+      const seat = slots.find(({slot}) => slot.name === 'conversation.chat.assistant-actions')
+      return seat ? renderToStaticMarkup(createElement(seat.component, {messageId, useProjection: (key, select) => {
+        if (key !== 'copilotBridgeRunCredits') throw new Error('unexpected projection: ' + key)
+        return select(byMessageId === undefined ? undefined : {sessionTotal: null, byMessageId})
       }})) : ''
     }
     export const getRevision = authRevision.getSnapshot
@@ -105,6 +112,10 @@ const ui = bundled.exports as {
   setLocale: (locale: 'en' | 'zh') => void;
   renderUsage: (props: Parameters<typeof UsageDisplay>[0]) => string;
   renderRunCredits: (reading?: RunCredits | null) => string;
+  renderReplyCredits: (
+    messageId: string,
+    byMessageId?: Record<string, RunCredits>,
+  ) => string;
 };
 
 const status: TableProps['status'] = {
@@ -179,6 +190,30 @@ test('client has no chat command hooks, session dependencies, or composer login 
   assert.equal(
     ui.registrations.some((slot) => slot.name === 'conversation.input.overlay'),
     false,
+  );
+});
+
+test('assistant action row shows only the reading for its own run', () => {
+  assert.ok(
+    ui.registrations.some(
+      (slot) => slot.name === 'conversation.chat.assistant-actions',
+    ),
+  );
+  const readings = {
+    first: {kind: 'reported', nanoAiu: 1_234_567_890},
+    second: {kind: 'partial', nanoAiu: 500_000_000},
+    third: {kind: 'unavailable'},
+  } satisfies Record<string, RunCredits>;
+  assert.equal(ui.renderReplyCredits('first'), '');
+  assert.equal(ui.renderReplyCredits('other', readings), '');
+  const first = ui.renderReplyCredits('first', readings);
+  assert.match(first, />Credits: 1\.23</);
+  assert.match(first, /title="Run Copilot credits: 1\.23456789"/);
+  assert.doesNotMatch(first, /role="status"/);
+  assert.match(ui.renderReplyCredits('second', readings), />Credits: 0\.5\*</);
+  assert.match(
+    ui.renderReplyCredits('third', readings),
+    /Run Copilot credits unavailable/,
   );
 });
 
