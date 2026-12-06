@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>When does Auto choose?</title>
+<style>
+:root {font: 17px/1.55 system-ui; color:#183431; background:#f4f7f4} body{max-width:48rem;margin:3rem auto;padding:0 1rem} h1,h2{line-height:1.15} section{background:white;padding:1rem 1.3rem;border:1px solid #d5dfda;border-radius:.7rem;margin:1rem 0} dt{font-weight:bold} dd{margin:0 0 .5rem} button{font:inherit;border:1px solid #467168;border-radius:.4rem;background:white;color:#23564d;padding:.3rem .7rem;margin:.15rem;cursor:pointer} button[aria-pressed=true],#next{background:#23564d;color:white} small{color:#475e58}
+</style>
+<small>THROWAWAY • FAKE ACCOUNTS ONLY</small>
+<h1>When does Auto choose?</h1><p>The public route stays <b>Copilot Bridge / Auto</b>. Once Auto has read the prompt and picked a model, should refreshing the catalog change where that attempt goes? Try a refresh between selection and sending.</p>
+<section><h2>Attempt ledger</h2><dl id="ledger"></dl><p id="notice" role="status"></p></section>
+<section><h2>Try it yourself</h2><div id="controls"></div></section>
+<section><h2>Guided examples</h2><div id="tabs"></div><p id="guide"></p><button id="next"></button></section>
+<small>This page illustrates a proposed rule, not the Harness runtime. The accompanying executable probe checks the actual adapter. Account revocation, cancellation and intentional retries are not simulated.</small>
+<script>
+const fixtures = {
+  A: 'Model A · fake credential A · endpoint A · routing token A',
+  B: 'Model B · fake credential B · endpoint B · routing token B',
+};
+const initial = () => ({catalog:'A', prepared:null, sent:false, wire:[], notice:'Ready. Nothing has been sent.'});
+function act(s, action) {
+  if (action === 'Reset') return initial();
+  if (action === 'Refresh catalog') return {...s, catalog:s.catalog==='A'?'B':'A', notice:'The catalog changed. No request was sent.'};
+  if (action === 'Run a second prompt') return {...s, wire:[...s.wire,s.catalog],notice:'A separate prompt selected from the current catalog and sent once. The original attempt was not touched.'};
+  if (action === 'Select for prompt') return s.prepared && !s.sent ? {...s, notice:'An attempt is already waiting; its selection is unchanged.'} : {...s,prepared:s.catalog,sent:false,notice:'Captured the selection for this prompt. No request was sent.'};
+  if (!s.prepared || s.sent) return {...s,notice:'No unsent attempt. Nothing was sent.'};
+  return {...s,sent:true,wire:[...s.wire,s.prepared],notice:'Sent the prepared selection once.'};
+}
+const examples = [
+  ['First attempt','Select for a prompt, then send it.',['Select for prompt','Send attempt']],
+  ['Refresh before send','Leave A waiting, refresh, then run a second prompt. B sends first; when A resumes it still sends to A.',['Select for prompt','Refresh catalog','Run a second prompt','Send attempt']],
+  ['No automatic resend','After sending, refresh and try to send again without selecting a new attempt. Watch the request count.',['Select for prompt','Send attempt','Refresh catalog','Send attempt']],
+];
+let s=initial(), example=0, step=0;
+const byId=id=>document.getElementById(id);
+function button(text, handler){const b=document.createElement('button');b.textContent=text;b.onclick=handler;return b;}
+function render(){
+  const dl=byId('ledger');dl.replaceChildren();
+  for(const [k,v] of [['Current catalog',fixtures[s.catalog]],['Prepared selection',s.prepared?fixtures[s.prepared]+(s.sent?' (sent)':' (waiting)'):'None'],['Requests sent: '+s.wire.length,s.wire.map((id,i)=>`${i+1}. ${fixtures[id]}`).join(' → ')||'None']]){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;dl.append(dt,dd);}
+  byId('notice').textContent=s.notice;
+  byId('guide').textContent=example<0?'Free play. Pick a guided example to start it from the beginning.':examples[example][1];
+  byId('next').hidden=example<0; if(example>=0) byId('next').textContent=examples[example][2][step]||'Restart example';
+  Array.from(byId('tabs').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===example)));
+}
+for(const a of ['Select for prompt','Refresh catalog','Run a second prompt','Send attempt','Reset'])byId('controls').append(button(a,()=>{s=act(s,a);example=-1;render();}));
+examples.forEach(([label],i)=>byId('tabs').append(button(label,()=>{example=i;step=0;s=initial();render();})));
+byId('next').onclick=()=>{const a=examples[example][2][step];if(a){s=act(s,a);step++;}else{s=initial();step=0;}render();};render();
+</script>
+</html>
