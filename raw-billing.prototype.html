@@ -1,0 +1,160 @@
+<!doctype html>
+<!-- Throwaway prototype for leilengma/dsh-llm-protocols#7. Not production code. Open by double-click. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prototype: Copilot billing per attempt</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 920px; margin: 32px auto; padding: 0 20px; color: #1d232b; }
+  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 28px 0 8px; }
+  .q { background: #f4f6fa; border-left: 4px solid #2f6fdf; padding: 10px 14px; }
+  button { font: inherit; padding: 6px 12px; margin: 3px; border: 1px solid #c9d1dc; border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover { border-color: #2f6fdf; } button.next { background: #2f6fdf; color: #fff; border-color: #2f6fdf; }
+  button:disabled { opacity: .4; cursor: default; }
+  .attempts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .card { border: 1px solid #dde3ea; border-radius: 8px; padding: 10px 14px; }
+  .card b { display: inline-block; min-width: 140px; } .changed { background: #fff6d6; }
+  .tabs button.active { background: #1d232b; color: #fff; }
+  ol { padding-left: 20px; } li.done { color: #8a94a3; text-decoration: line-through; }
+  .log { font: 13px ui-monospace, monospace; background: #f4f6fa; padding: 8px 12px; max-height: 160px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>Copilot billing, counted once per attempt</h1>
+<p class="q">Question: if the bridge listens to Copilot's raw stream events (before Harness turns them into token counts),
+does each request attempt end with the right charge? A missing charge must read <em>unknown</em>, a charge of zero must read
+<em>zero</em>, a later running total replaces an earlier one, and two attempts in flight never share a total.
+Token counts are shown for contrast: they are <em>not</em> the charge.</p>
+
+<h2>Current state</h2>
+<div class="attempts" id="state"></div>
+
+<h2>Free play</h2>
+<div id="free"></div>
+
+<h2>Guided walkthroughs</h2>
+<div class="tabs" id="tabs"></div>
+<p id="scenario-text"></p>
+<ol id="steps"></ol>
+
+<h2>What happened</h2>
+<div class="log" id="log"></div>
+
+<script>
+// ---- Portable logic: no DOM. Mirrors src/host/copilot/copilot-billing.ts + one recorder per attempt. ----
+const Billing = (() => {
+  const isNanoAiu = v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  const field = (v, k) => (typeof v === 'object' && v !== null && k in v ? v[k] : undefined);
+  function readCharge(api, event) {
+    const type = field(event, 'type');
+    let usage;
+    if (api === 'openai-completions') usage = field(field(event, 'usage'), 'copilot_usage');
+    if (api === 'openai-responses' && (type === 'response.completed' || type === 'response.incomplete')) usage = field(event, 'copilot_usage');
+    if (api === 'anthropic-messages' && type === 'message_delta') usage = field(event, 'copilot_usage');
+    const amount = field(usage, 'total_nano_aiu');
+    return isNanoAiu(amount) ? amount : undefined;
+  }
+  const initial = () => ({ attempts: {} });
+  function reduce(state, action) {
+    const attempts = { ...state.attempts };
+    const a = attempts[action.attempt];
+    switch (action.type) {
+      case 'start':
+        if (a) return state;
+        attempts[action.attempt] = { api: action.api, phase: 'streaming', charge: undefined, tokens: 0, events: 0 };
+        break;
+      case 'event': {
+        if (!a || a.phase !== 'streaming') return state; // a closed attempt hears nothing more
+        const charge = readCharge(a.api, action.event);
+        const tokens = field(field(action.event, 'usage'), 'output_tokens') ?? field(field(field(action.event, 'response'), 'usage'), 'output_tokens');
+        attempts[action.attempt] = { ...a, events: a.events + 1, charge: charge ?? a.charge, tokens: tokens ?? a.tokens };
+        break;
+      }
+      case 'finish': case 'disconnect':
+        if (!a || a.phase !== 'streaming') return state;
+        attempts[action.attempt] = { ...a, phase: action.type === 'finish' ? 'finished' : 'cut off' };
+        break;
+    }
+    return { attempts };
+  }
+  const label = a => a.charge === undefined ? 'unknown' : `${a.charge} nano-AIU`;
+  return { initial, reduce, label };
+})();
+
+// ---- Throwaway page shell ----
+const ev = {
+  respNone: { type: 'response.completed', response: { usage: { output_tokens: 3 } } },
+  respZero: { type: 'response.completed', response: { usage: { output_tokens: 3 } }, copilot_usage: { total_nano_aiu: 0 } },
+  resp111: { type: 'response.completed', response: { usage: { output_tokens: 3 } }, copilot_usage: { total_nano_aiu: 111 } },
+  resp222: { type: 'response.completed', response: { usage: { output_tokens: 5 } }, copilot_usage: { total_nano_aiu: 222 } },
+  text: { type: 'response.output_text.delta', delta: 'ok' },
+  msg500: { type: 'message_delta', usage: { output_tokens: 3 }, copilot_usage: { total_nano_aiu: 500 } },
+  msg900: { type: 'message_delta', usage: { output_tokens: 3 }, copilot_usage: { total_nano_aiu: 900 } },
+  msgBad: { type: 'message_delta', usage: { output_tokens: 3 }, copilot_usage: { total_nano_aiu: -1 } },
+};
+let state = Billing.initial(), previous = state, log = [];
+function act(action, text) { previous = state; state = Billing.reduce(state, action); log.unshift(text); render(); }
+function render() {
+  const el = document.getElementById('state');
+  const ids = Object.keys(state.attempts);
+  el.innerHTML = ids.length ? '' : '<p>No attempts yet.</p>';
+  for (const id of ids) {
+    const a = state.attempts[id], p = previous.attempts[id];
+    const row = (k, v, old) => `<div class="${p === undefined || v !== old ? 'changed' : ''}"><b>${k}</b>${v}</div>`;
+    el.insertAdjacentHTML('beforeend', `<div class="card"><strong>Attempt ${id}</strong> <small>(${a.api})</small>
+      ${row('Status', a.phase, p?.phase)}${row('Charge', Billing.label(a), p && Billing.label(p))}
+      ${row('Tokens (not charge)', a.tokens, p?.tokens)}${row('Raw events heard', a.events, p?.events)}</div>`);
+  }
+  document.getElementById('log').innerHTML = log.map(l => `<div>${l}</div>`).join('');
+}
+const free = [
+  ['Start attempt A (Responses)', { type: 'start', attempt: 'A', api: 'openai-responses' }],
+  ['Start attempt B (Responses)', { type: 'start', attempt: 'B', api: 'openai-responses' }],
+  ['A: text arrives', { type: 'event', attempt: 'A', event: ev.text }],
+  ['A: completed, no charge field', { type: 'event', attempt: 'A', event: ev.respNone }],
+  ['A: completed, charge 0', { type: 'event', attempt: 'A', event: ev.respZero }],
+  ['A: completed, charge 111', { type: 'event', attempt: 'A', event: ev.resp111 }],
+  ['B: completed, charge 222', { type: 'event', attempt: 'B', event: ev.resp222 }],
+  ['A: finish', { type: 'finish', attempt: 'A' }], ['B: finish', { type: 'finish', attempt: 'B' }],
+  ['A: connection drops', { type: 'disconnect', attempt: 'A' }],
+];
+document.getElementById('free').innerHTML = '';
+for (const [text, action] of free) {
+  const b = document.createElement('button'); b.textContent = text; b.onclick = () => act(action, text);
+  document.getElementById('free').append(b);
+}
+const scenarios = [
+  { name: 'Charge missing', text: 'Copilot completes but sends no charge field. Watch: tokens are known, the charge stays unknown, never 0.',
+    steps: [['Start attempt A', { type: 'start', attempt: 'A', api: 'openai-responses' }], ['Text arrives', { type: 'event', attempt: 'A', event: ev.text }],
+      ['Completed without a charge', { type: 'event', attempt: 'A', event: ev.respNone }], ['Finish', { type: 'finish', attempt: 'A' }]] },
+  { name: 'Charge is zero', text: 'A free request reports 0. Watch: the charge reads 0 nano-AIU, which is a known value.',
+    steps: [['Start attempt A', { type: 'start', attempt: 'A', api: 'openai-responses' }], ['Completed, charge 0', { type: 'event', attempt: 'A', event: ev.respZero }], ['Finish', { type: 'finish', attempt: 'A' }]] },
+  { name: 'Running totals', text: 'Messages streams send several running totals, then a broken value. Watch: 500 → 900, and the broken -1 is ignored.',
+    steps: [['Start attempt A (Messages)', { type: 'start', attempt: 'A', api: 'anthropic-messages' }], ['Total so far: 500', { type: 'event', attempt: 'A', event: ev.msg500 }],
+      ['Total so far: 900', { type: 'event', attempt: 'A', event: ev.msg900 }], ['Broken total: -1', { type: 'event', attempt: 'A', event: ev.msgBad }], ['Finish', { type: 'finish', attempt: 'A' }]] },
+  { name: 'Two attempts at once', text: 'A is waiting to send while B runs to completion. Watch: B’s 222 never lands on A; A later reports its own 111.',
+    steps: [['Start attempt A', { type: 'start', attempt: 'A', api: 'openai-responses' }], ['Start attempt B', { type: 'start', attempt: 'B', api: 'openai-responses' }],
+      ['B completed, charge 222', { type: 'event', attempt: 'B', event: ev.resp222 }], ['B finish', { type: 'finish', attempt: 'B' }],
+      ['A completed, charge 111', { type: 'event', attempt: 'A', event: ev.resp111 }], ['A finish', { type: 'finish', attempt: 'A' }]] },
+  { name: 'Cut off, then late event', text: 'The connection drops before the final event. Watch: unknown. A late event after the cut is ignored (it would belong to no attempt).',
+    steps: [['Start attempt A', { type: 'start', attempt: 'A', api: 'openai-responses' }], ['Text arrives', { type: 'event', attempt: 'A', event: ev.text }],
+      ['Connection drops', { type: 'disconnect', attempt: 'A' }], ['Late: completed, charge 111', { type: 'event', attempt: 'A', event: ev.resp111 }]] },
+];
+function open(i) {
+  state = previous = Billing.initial(); log = [`— Walkthrough: ${scenarios[i].name} —`]; render();
+  [...document.getElementById('tabs').children].forEach((b, j) => b.classList.toggle('active', i === j));
+  document.getElementById('scenario-text').textContent = scenarios[i].text;
+  const ol = document.getElementById('steps'); ol.innerHTML = '';
+  scenarios[i].steps.forEach(([text, action], k) => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.textContent = text; b.disabled = k > 0; if (k === 0) b.className = 'next';
+    b.onclick = () => { act(action, text); li.className = 'done'; b.disabled = true; b.className = '';
+      const n = ol.children[k + 1]?.querySelector('button'); if (n) { n.disabled = false; n.className = 'next'; } };
+    li.append(b); ol.append(li);
+  });
+}
+scenarios.forEach((s, i) => { const b = document.createElement('button'); b.textContent = s.name; b.onclick = () => open(i); document.getElementById('tabs').append(b); });
+open(0);
+</script>
+</body>
+</html>
