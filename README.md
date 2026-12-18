@@ -150,6 +150,8 @@ The packed-transport probe uses synthetic SSE replies and rejects non-fixture ne
 
 Installed checks use in-memory fixtures, not desktop credentials or profiles. Deterministic tests and installed-runtime checks do not replace browser acceptance or authorize live inference; any live smoke test requires separate approval.
 
+See [stock Responses qualification](docs/research/stock-responses-qualification.md) for the installed-runtime two-tool and saved-session probe. It does not switch the production route.
+
 For an isolated rendered Models test, run `node scripts/serve-client-ui-fixture.mjs` and open its localhost URL in a scratch browser tab. It uses production components/state with fake HTTP and semantic adapters for Harness presentation primitives. With that page owned by a Tabbit task, run `tabbit-cli nodejs --task <task> < tests/client-ui.browser.js` for keyboard pin/unpin, pending, failure/retry, hidden pins, order, filter and locale assertions. This does not exercise the installed desktop shell or the physical picker transport.
 
 To test a local checkout without touching your desktop profile:
