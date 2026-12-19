@@ -197,21 +197,24 @@ async function withLoop(
     }
     return upstreams[slot](signal);
   }
-  const legacy =
-    implementation === 'legacy'
-      ? await createHarnessFixture({
+  // Both bridge routes run the built plugin; the candidate opts into the stock route.
+  const fixture =
+    implementation === 'stock'
+      ? undefined
+      : await createHarnessFixture({
           inference: new Map([
             [
               'https://api.individual.githubcopilot.com/responses',
               (init) => dispatch(() => JSON.parse(init.body), init.signal),
             ],
           ]),
-        })
-      : undefined;
-  const ctx = legacy?.ctx ?? new Context();
+        });
+  const ctx = fixture?.ctx ?? new Context();
   try {
-    if (legacy) {
-      await legacy.mount();
+    if (fixture) {
+      await fixture.mount(
+        implementation === 'candidate' ? {experimentalStockAdapter: true} : {},
+      );
     } else {
       net.Socket.prototype.connect = function () {
         violations.push('unexpected socket connection');
@@ -279,8 +282,8 @@ async function withLoop(
     }
   } finally {
     try {
-      if (legacy) {
-        await legacy.close();
+      if (fixture) {
+        await fixture.close();
       } else {
         await ctx.fiber.dispose();
       }
@@ -350,7 +353,18 @@ function assertUncommitted(agent, executions) {
   );
 }
 
-async function completeTurn(root, implementation) {
+// Witness the route: only the stock adapter writes Pi's v2 replay format.
+function assertReplayFormat(events, implementation) {
+  const formats = events
+    .filter(({type}) => type === 'assistant/message')
+    .map(({data}) => data.message.source.replayState?.response?.kind);
+  assert.equal(formats.length, 2);
+  for (const format of formats) {
+    assert.equal(format, implementation === 'legacy' ? undefined : 'pi-ai');
+  }
+}
+
+async function completeTurn(root, implementation = 'stock') {
   await withLoop(
     [
       () => sse(responseEvents([reasoning, ...toolItems])),
@@ -369,6 +383,7 @@ async function completeTurn(root, implementation) {
         events.filter((event) => event.type === 'tool/result').length,
         2,
       );
+      assertReplayFormat(events, implementation);
     },
     {root, implementation},
   );
@@ -418,6 +433,11 @@ if (phase === 'write') {
     'stock Responses continues a real Harness turn with two distinct tool results',
     {timeout: 10000},
     () => completeTurn(),
+  );
+  test(
+    'candidate route continues a real Harness turn with two distinct tool results',
+    {timeout: 10000},
+    () => completeTurn(undefined, 'candidate'),
   );
   for (const [writer, reader] of [
     ['stock', 'stock'],
