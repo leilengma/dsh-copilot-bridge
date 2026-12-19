@@ -8,11 +8,9 @@ import {
 } from '../../auth/access-token.ts';
 import {type SupportedCatalogModel} from '../../copilot/live-catalog.ts';
 import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
-import {COPILOT_AUTO_API_VERSION} from '../../copilot/copilot-headers.ts';
 import {
   type SelectableModel,
   piModel,
-  FALLBACK_MAX_TOKENS,
   requestedReasoning,
 } from './model-mapping.ts';
 import {type ImageLoader, toContext} from './transcript.ts';
@@ -25,7 +23,13 @@ import {
   isUnauthorized,
 } from './request-errors.ts';
 import {PROTOCOL_TRANSPORTS} from './protocol-transports.ts';
-import {selectAuto} from './auto-routing.ts';
+import {
+  assertAutoInferenceOrigin,
+  assertAutoSelectionFresh,
+  autoInferenceHeaders,
+  autoMaxTokens,
+  selectAuto,
+} from './auto-routing.ts';
 
 export interface BoundCall {
   readonly model: SelectableModel;
@@ -55,12 +59,6 @@ export async function* streamCall(
     );
   }
   const auto = bound.model.protocol === undefined ? bound.model : undefined;
-  if (auto && options.reasoningEffort !== undefined) {
-    throw new LlmError(
-      'Copilot Auto does not support a fixed reasoning effort',
-      'UNSUPPORTED_REASONING_EFFORT',
-    );
-  }
   const baseFetch = globalThis.fetch;
   let token = bound.token;
   let lastContext:
@@ -124,33 +122,16 @@ export async function* streamCall(
     if (options.signal?.aborted) {
       throw aborted();
     }
-    if (routing && routing.expiresAt <= Date.now()) {
-      throw new LlmError(
-        'Copilot Auto selection expired; retry or choose a model manually',
-        'INVALID_RESPONSE',
-      );
+    if (routing) {
+      assertAutoSelectionFresh(routing.expiresAt);
     }
-    const requestedMax = options.maxTokens;
-    const autoMax = auto
-      ? Math.min(
-          auto.maxOutputTokens ?? FALLBACK_MAX_TOKENS,
-          model.maxOutputTokens ?? FALLBACK_MAX_TOKENS,
-        )
-      : undefined;
-    const maxTokens =
-      autoMax === undefined
-        ? requestedMax
-        : Math.min(requestedMax ?? autoMax, autoMax);
+    const maxTokens = auto
+      ? autoMaxTokens(auto, model, options.maxTokens)
+      : options.maxTokens;
     let status: number | undefined;
     const fetch: typeof globalThis.fetch = async (input, init) => {
       if (routing !== undefined) {
-        const url = new URL(input instanceof Request ? input.url : input);
-        if (url.origin !== new URL(token.baseUrl).origin) {
-          throw new LlmError(
-            'Copilot Auto cannot send its session token to another origin',
-            'AUTH',
-          );
-        }
+        assertAutoInferenceOrigin(input, token.baseUrl);
       }
       const response = await baseFetch(input, {...init, redirect: 'error'});
       status = response.status;
@@ -181,10 +162,7 @@ export async function* streamCall(
           headers: {
             ...(routing === undefined
               ? {}
-              : {
-                  'Copilot-Session-Token': routing.sessionToken,
-                  'X-GitHub-Api-Version': COPILOT_AUTO_API_VERSION,
-                }),
+              : autoInferenceHeaders(routing.sessionToken)),
             ...attributionHeaders(),
           },
           ...(reasoning === undefined ? {} : {reasoning}),

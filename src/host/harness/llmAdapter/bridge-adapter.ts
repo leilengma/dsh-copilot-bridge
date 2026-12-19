@@ -136,13 +136,23 @@ export class BridgeAdapter extends LlmAdapter {
         'DISCOVERY_FAILED',
       );
     }
-    if (this.options.stock && usesStockProtocol(definition)) {
-      return this.options.stock.prepareCall(
-        selected.snapshot,
-        token,
-        model,
-        signal,
-      );
+    const stock = this.options.stock;
+    if (stock) {
+      if (definition.protocol === undefined) {
+        return {
+          model: resolvedInfo(definition, false),
+          stream: (options) =>
+            stock.streamAuto(
+              definition,
+              token,
+              options,
+              this.options.autoTier?.(),
+            ),
+        };
+      }
+      if (usesStockProtocol(definition)) {
+        return stock.prepareCall(selected.snapshot, token, model, signal);
+      }
     }
     const bound: BoundCall = {model: definition, token};
     return {
@@ -170,7 +180,10 @@ export class BridgeAdapter extends LlmAdapter {
   private hasVision(model: SelectableModel): boolean {
     return (
       this.options.loadImage !== undefined &&
-      !(this.options.stock && usesStockProtocol(model))
+      !(
+        this.options.stock &&
+        (model.protocol === undefined || usesStockProtocol(model))
+      )
     );
   }
 

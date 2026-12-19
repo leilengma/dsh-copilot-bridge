@@ -1348,6 +1348,189 @@ test('stock candidate does not retry a rejected credential or disclose upstream 
   assert.doesNotMatch(JSON.stringify(chunks), /fixture-access-1/);
 });
 
+for (const phase of [
+  'before selection',
+  'while reading selection',
+  'mid-stream',
+]) {
+  test(`stock Auto stops on logout ${phase}`, {timeout: 3_000}, async (t) => {
+    const h = host(t, {experimentalStockAdapter: true});
+    h.discover(async () =>
+      Response.json({
+        data: modelsPayload.data.map((model) =>
+          model.id === 'gpt-6'
+            ? {...model, billing: {auto_discount: 0}}
+            : model,
+        ),
+      }),
+    );
+    assert.ok((await h.picker()).includes('auto'));
+    const prepared = await h.runtime.prepareCall({
+      provider: BRIDGE_PROVIDER,
+      model: 'auto',
+    });
+    const before = h.requests.length;
+    const selectorStarted = deferred<RequestInit | undefined>();
+    const selectionRead = deferred<void>();
+    const releaseSelection = deferred<void>();
+    const sendEvent = (event: Record<string, unknown>) =>
+      new TextEncoder().encode(
+        `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`,
+      );
+    let sendLateCompletion: (() => void) | undefined;
+    let inferenceSignal: AbortSignal | null | undefined;
+    h.infer(async (init) => {
+      const path = new URL(h.requests.at(-1)!.url).pathname;
+      if (path === '/auto') {
+        const decision = Response.json({
+          selected_model: {id: 'gpt-6'},
+          session_token: 'logout-session',
+          expires_at: Math.floor(Date.now() / 1000) + 300,
+        });
+        if (phase === 'while reading selection') {
+          const readDecision = decision.json.bind(decision);
+          t.mock.method(decision, 'json', async () => {
+            const body: unknown = await readDecision();
+            selectionRead.resolve();
+            await releaseSelection.promise;
+            return body;
+          });
+        }
+        selectorStarted.resolve(init);
+        return decision;
+      }
+      assert.equal(phase, 'mid-stream');
+      assert.equal(path, '/responses');
+      assert.equal(
+        new Headers(init?.headers).get('copilot-session-token'),
+        'logout-session',
+      );
+      inferenceSignal = init?.signal;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              sendEvent({
+                type: 'response.created',
+                response: {id: 'resp_logout'},
+              }),
+            );
+            controller.enqueue(
+              sendEvent({
+                type: 'response.output_item.added',
+                output_index: 0,
+                item: {
+                  type: 'message',
+                  id: 'msg_logout',
+                  role: 'assistant',
+                  content: [],
+                },
+              }),
+            );
+            controller.enqueue(
+              sendEvent({
+                type: 'response.output_text.delta',
+                output_index: 0,
+                delta: 'partial',
+              }),
+            );
+            sendLateCompletion = () => {
+              controller.enqueue(
+                sendEvent({
+                  type: 'response.completed',
+                  response: {
+                    id: 'resp_logout',
+                    status: 'completed',
+                    usage: {input_tokens: 8, output_tokens: 1},
+                  },
+                }),
+              );
+              controller.close();
+              sendLateCompletion = undefined;
+            };
+          },
+          cancel() {
+            sendLateCompletion = undefined;
+          },
+        }),
+        {headers: {'content-type': 'text/event-stream'}},
+      );
+    });
+    const logOut = async () =>
+      assert.equal((await h.request('logout', {})).status, 200);
+    if (phase === 'before selection') {
+      await logOut();
+    }
+    const stream = prepared.stream({
+      ...prepared.config,
+      messages: [{role: 'user', content: [{type: 'text', text: 'Hello'}]}],
+    });
+    const partialReceived = deferred<void>();
+    let sawPartial = false;
+    const afterPartial: string[] = [];
+    const observe = async function* () {
+      for await (const chunk of stream) {
+        if (sawPartial) {
+          afterPartial.push(chunk.type);
+        } else if (
+          phase === 'mid-stream' &&
+          chunk.type === 'text-delta' &&
+          chunk.text === 'partial'
+        ) {
+          sawPartial = true;
+          partialReceived.resolve();
+        }
+        yield chunk;
+      }
+    };
+    const pending = collect(observe());
+    if (phase !== 'before selection') {
+      const selection = await selectorStarted.promise;
+      assert.equal(selection?.signal?.aborted, false);
+      if (phase === 'while reading selection') {
+        await selectionRead.promise;
+        await logOut();
+        assert.equal(selection?.signal?.aborted, true);
+      }
+    }
+    if (phase === 'mid-stream') {
+      t.after(() => sendLateCompletion?.());
+      await partialReceived.promise;
+      // Allow the next read to block on a body that ignores fetch's abort signal.
+      await settle();
+      assert.equal(inferenceSignal?.aborted, false);
+      await logOut();
+      assert.equal(inferenceSignal?.aborted, true);
+    }
+    const chunks = await pending;
+    sendLateCompletion?.();
+    releaseSelection.resolve();
+    await settle();
+    assert.equal(
+      chunks.some(({type}) => type === 'usage'),
+      false,
+    );
+    const finish = chunks.filter((chunk) => chunk.type === 'finish');
+    assert.equal(finish.length, 1);
+    assert.equal(finish[0]?.reason.kind, 'aborted');
+    assert.equal(finish[0]?.replayState, undefined);
+    if (phase === 'mid-stream') {
+      assert.equal(sawPartial, true);
+      assert.deepEqual(afterPartial, ['finish']);
+    } else {
+      assert.equal(chunks.length, 1);
+    }
+    assert.deepEqual(
+      h.requests.slice(before).map(({url}) => new URL(url).pathname),
+      phase === 'before selection'
+        ? []
+        : phase === 'while reading selection'
+          ? ['/auto']
+          : ['/auto', '/responses'],
+    );
+  });
+}
+
 test('preparation awaiting old discovery cannot bind the replacement account after its snapshot is ready', async (t) => {
   const h = host(t);
   const gate = deferred<Response>();

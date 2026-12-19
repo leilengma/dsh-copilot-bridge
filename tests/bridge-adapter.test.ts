@@ -12,6 +12,7 @@ import type {
   StreamChunk,
 } from '@deepseek-ai/dsh-llm';
 import {BridgeAdapter} from '../src/host/harness/llmAdapter/bridge-adapter.ts';
+import {StockCopilot} from '../src/host/harness/llmAdapter/stock-copilot.ts';
 import type {AccessToken} from '../src/host/auth/access-token.ts';
 import {
   projectCatalog,
@@ -114,6 +115,248 @@ test('Auto selects on dispatch and forwards the selected model and session token
   assert.equal(chat?.body.model, 'gpt-6');
   assert.equal(chat?.body.max_output_tokens, 8_000);
   assert.equal(chat?.headers.get('copilot-session-token'), 'router-session');
+});
+
+function autoSelection(sessionToken: string, id = 'gpt-6') {
+  return Response.json({
+    selected_model: {id},
+    session_token: sessionToken,
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+  });
+}
+
+test('stock Auto selects once per stream and pins the credential, endpoint and session through a refresh', async (t) => {
+  const original = token(1);
+  const nextBase = 'https://api.business.githubcopilot.com';
+  let current = original;
+  const {instance} = adapter({
+    catalog: {
+      ready: async () => ({...autoSnapshot, generation: current.generation}),
+    },
+    autoTier: () => 'efficiency',
+    stock: new StockCopilot(),
+    tokens: {
+      current: async () => current,
+      invalidate: () =>
+        assert.fail('stock Auto must not invalidate during an attempt'),
+    },
+  });
+  const http = fakeFetch(
+    t,
+    () => {
+      current = {...token(2, nextBase), signal: original.signal};
+      return autoSelection('first-session');
+    },
+    sse(responsesText('first')),
+    () => autoSelection('second-session'),
+    sse(responsesText('second')),
+  );
+  const prepared = await instance.prepareCall('copilot-bridge', 'auto');
+  assert.equal(prepared.model.id, 'auto');
+  assert.equal(http.requests.length, 0);
+  for (const stream of [
+    prepared.stream(request('auto', {maxTokens: 30_000})),
+    instance.stream(request('auto')),
+  ]) {
+    const chunks = await collect(stream);
+    assert.deepEqual(finishOf(chunks), {kind: 'stop'});
+    const finish = chunks.at(-1);
+    assert.ok(finish?.type === 'finish');
+    assert.partialDeepStrictEqual(finish.replayState, {
+      response: {kind: 'pi-ai', api: 'openai-responses', model: 'gpt-6'},
+    });
+  }
+  assert.deepEqual(
+    http.requests.map(({url, headers, redirect}) => [
+      url,
+      headers.get('authorization'),
+      headers.get('copilot-session-token'),
+      redirect,
+    ]),
+    [
+      [`${BASE}/auto`, 'Bearer tok-1', null, 'error'],
+      [`${BASE}/responses`, 'Bearer tok-1', 'first-session', 'error'],
+      [`${nextBase}/auto`, 'Bearer tok-2', null, 'error'],
+      [`${nextBase}/responses`, 'Bearer tok-2', 'second-session', 'error'],
+    ],
+  );
+  assert.deepEqual(http.requests[0]?.body, {
+    prompt: 'hello',
+    tier: 'efficiency',
+  });
+  assert.equal(http.requests[1]?.body.model, 'gpt-6');
+  assert.equal(http.requests[1]?.body.max_output_tokens, 8_000);
+  assert.equal(
+    http.requests[1]?.headers.get('x-github-api-version'),
+    '2026-08-01',
+  );
+});
+
+test('stock Auto dispatches a selected Messages model with its session token', async (t) => {
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+  });
+  const http = fakeFetch(
+    t,
+    () => autoSelection('messages-session', 'claude-sonnet-5'),
+    sse(anthropicText('routed')),
+  );
+  const chunks = await collect(instance.stream(request('auto')));
+  assert.deepEqual(finishOf(chunks), {kind: 'stop'});
+  assert.deepEqual(
+    http.requests.map(({url}) => new URL(url).pathname),
+    ['/auto', '/v1/messages'],
+  );
+  assert.equal(http.requests[1]?.body.model, 'claude-sonnet-5');
+  assert.equal(
+    http.requests[1]?.headers.get('copilot-session-token'),
+    'messages-session',
+  );
+});
+
+test('stock Auto does not send if the captured account aborts after header preparation', async (t) => {
+  const account = new AbortController();
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+    tokens: {
+      current: async () => ({...token(1), signal: account.signal}),
+      invalidate: () =>
+        assert.fail('stock Auto must not invalidate during an attempt'),
+    },
+  });
+  const http = fakeFetch(t, () => autoSelection('unused-session'));
+  const set = Headers.prototype.set;
+  t.mock.method(
+    Headers.prototype,
+    'set',
+    function (this: Headers, name: string, value: string) {
+      set.call(this, name, value);
+      if (name.toLowerCase() === 'copilot-session-token') {
+        account.abort();
+      }
+    },
+  );
+  await assert.rejects(collect(instance.stream(request('auto'))), {
+    code: 'ABORTED',
+  });
+  assert.equal(account.signal.aborted, true);
+  assert.deepEqual(
+    http.requests.map(({url}) => new URL(url).pathname),
+    ['/auto'],
+  );
+});
+
+test('stock Auto does not publish successful replay if the account aborts after token usage', async (t) => {
+  const account = new AbortController();
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+    tokens: {
+      current: async () => ({...token(1), signal: account.signal}),
+      invalidate: () =>
+        assert.fail('stock Auto must not invalidate during an attempt'),
+    },
+  });
+  fakeFetch(
+    t,
+    () => autoSelection('router-session'),
+    sse(responsesText('done')),
+  );
+  const chunks: StreamChunk[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const chunk of instance.stream(request('auto'))) {
+        chunks.push(chunk);
+        if (chunk.type === 'usage') {
+          account.abort();
+        }
+      }
+    },
+    {code: 'ABORTED'},
+  );
+  assert.equal(chunks.at(-1)?.type, 'usage');
+  assert.equal(
+    chunks.some(({type}) => type === 'finish'),
+    false,
+  );
+});
+
+test('stock Auto does not reselect after a 401 from selection or inference', async (t) => {
+  const {instance, tokens} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+  });
+  const http = fakeFetch(
+    t,
+    httpError(401, 'private selection detail'),
+    () => autoSelection('single-session'),
+    httpError(401, 'private inference detail'),
+  );
+  await assert.rejects(collect(instance.stream(request('auto'))), {
+    code: 'AUTH',
+  });
+  const chunks = await collect(instance.stream(request('auto')));
+  const finish = finishOf(chunks);
+  assert.equal(finish.kind, 'error');
+  assert.equal(finish.failure.code, 'AUTH');
+  assert.doesNotMatch(
+    JSON.stringify(chunks),
+    /private inference detail|single-session/,
+  );
+  assert.deepEqual(tokens.invalidated, []);
+  assert.deepEqual(
+    http.requests.map(({url}) => new URL(url).pathname),
+    ['/auto', '/auto', '/responses'],
+  );
+});
+
+test('stock Auto does not send inference when a validated selection expires', async (t) => {
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+  });
+  const expiresAt = Date.now() + 5_000;
+  const http = fakeFetch(t, () => {
+    const response = Response.json({
+      selected_model: {id: 'gpt-6'},
+      session_token: 'expired-session',
+      expires_at: Math.floor(expiresAt / 1_000),
+    });
+    const read = response.json.bind(response);
+    t.mock.method(response, 'json', async () => {
+      const body: unknown = await read();
+      // Valid at selection validation, expired by the time inference can send.
+      let now = expiresAt - 2_000;
+      t.mock.method(Date, 'now', () => {
+        const timestamp = now;
+        now = expiresAt;
+        return timestamp;
+      });
+      return body;
+    });
+    return response;
+  });
+  const chunks = await collect(instance.stream(request('auto')));
+  assert.equal(finishOf(chunks).kind, 'error');
+  assert.doesNotMatch(JSON.stringify(chunks), /expired-session/);
+  assert.deepEqual(
+    http.requests.map(({url}) => new URL(url).pathname),
+    ['/auto'],
+  );
+});
+
+test('stock Auto rejects a selection outside stock protocols without fallback', async (t) => {
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+  });
+  const http = fakeFetch(t, () => autoSelection('unused-session', 'kimi-k3'));
+  await assert.rejects(collect(instance.stream(request('auto'))), {
+    code: 'MODEL_UNSUPPORTED',
+  });
+  assert.equal(http.requests.length, 1);
 });
 
 test('Auto sends the current profile tier only to the routing endpoint', async (t) => {

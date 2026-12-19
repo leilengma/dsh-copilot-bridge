@@ -6,7 +6,7 @@ export function aborted() {
   return new LlmError('Copilot request aborted by caller', 'ABORTED');
 }
 
-/** Cancel only this caller's wait, never the catalog's shared discovery. */
+/** Cancel the caller's wait without waiting for the underlying operation to stop. */
 export function waitFor<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
@@ -15,6 +15,7 @@ export function waitFor<T>(
     return promise;
   }
   if (signal.aborted) {
+    void promise.catch(() => {});
     return Promise.reject(aborted());
   }
   return new Promise<T>((resolve, reject) => {

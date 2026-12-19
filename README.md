@@ -94,7 +94,7 @@ Hiding every supported model removes the bridge group from the picker while leav
 
 ### Experimental stock adapter (development only)
 
-Set `experimentalStockAdapter: true` in the bridge plugin's `config` to test concrete-model Responses and Messages calls through Harness's stock `PiAiAdapter`. This requires `@deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.5` to be available to the bridge. The candidate accepts text only and is not qualified for live use. Auto and other protocols still use the existing route. Leave the flag unset or set it to `false` to keep the existing behavior for all calls.
+Set `experimentalStockAdapter: true` in the bridge plugin's `config` to test Responses, Messages, and Auto calls through Harness's stock `PiAiAdapter`. This requires `@deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.5` to be available to the bridge. The candidate accepts text only and is not qualified for live use. On this route, Auto selects once per attempt, sends with the account and endpoint captured at preparation, and fails without falling back if Copilot selects a model outside Responses or Messages. Sign-out, an account change, or a host switch cancels the attempt; routine token refresh does not. Other concrete protocols still use the existing route. Leave the flag unset or set it to `false` to keep the existing behavior for all calls.
 
 ## Installation and pnpm build approvals
 
