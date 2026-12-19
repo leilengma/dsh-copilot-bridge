@@ -38,7 +38,7 @@ import {
   selectAuto,
 } from './auto-routing.ts';
 import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
-import {projectHistory} from './history-projection.ts';
+import {COPILOT_WIRE_PROVIDER, projectHistory} from './history-projection.ts';
 import {piModel, type SelectableModel} from './model-mapping.ts';
 import {withCopilotNanoAiu} from './replay.ts';
 import {aborted, failureOf, waitFor} from './request-errors.ts';
@@ -86,13 +86,13 @@ function copilotWire(
   return {
     stream: (model, context, options) =>
       api.stream(
-        {...model, provider: 'github-copilot'},
+        {...model, provider: COPILOT_WIRE_PROVIDER},
         context,
         wire(options),
       ),
     streamSimple: (model, context, options) =>
       api.streamSimple(
-        {...model, provider: 'github-copilot'},
+        {...model, provider: COPILOT_WIRE_PROVIDER},
         context,
         wire(options),
       ),

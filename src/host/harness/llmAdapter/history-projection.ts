@@ -5,13 +5,15 @@ import type {
   RequestMessage,
 } from '@deepseek-ai/dsh-llm';
 import {BRIDGE_PROVIDER} from '../../../shared/contract.ts';
+import {AUTO_MODEL_ID} from '../../copilot/live-catalog.ts';
 
 /**
- * Provider recorded by Pi's Copilot wire. Pi keeps encrypted reasoning and call
- * ids only for history from the provider it is sending to, and the stock
- * adapter only replays an envelope whose provider matches the message source.
+ * Provider the stock route sends as, so Pi applies its Copilot wire behavior.
+ * Pi keeps encrypted reasoning and call ids only for history from the provider
+ * it is sending to, and the stock adapter replays an envelope only when its
+ * provider matches the message source.
  */
-const WIRE_PROVIDER = 'github-copilot';
+export const COPILOT_WIRE_PROVIDER = 'github-copilot';
 
 const STOP_REASONS: ReadonlySet<unknown> = new Set([
   'stop',
@@ -28,32 +30,32 @@ const HARNESS_TYPE: Readonly<Record<string, ContentBlock['type']>> = {
   toolCall: 'tool-call',
 };
 
-type Json = Readonly<Record<string, unknown>>;
+type JsonObject = Readonly<Record<string, unknown>>;
 
-function isObject(value: unknown): value is Json {
+function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function responseOf(state: unknown): Json | undefined {
+function responseOf(state: unknown): JsonObject | undefined {
   return isObject(state) && isObject(state.response)
     ? state.response
     : undefined;
 }
 
-function optionalString(key: string, value: unknown): Json {
+function optionalString(key: string, value: unknown): JsonObject {
   return typeof value === 'string' ? {[key]: value} : {};
 }
 
 /** The concrete model either envelope shape records for a turn saved as `auto`. */
 function recordedModel(state: unknown): string | undefined {
   const model = responseOf(state)?.model;
-  return typeof model === 'string' && model !== '' && model !== 'auto'
+  return typeof model === 'string' && model !== '' && model !== AUTO_MODEL_ID
     ? model
     : undefined;
 }
 
 /** Older bridges stored the whole pi-ai assistant message, without a `kind`. */
-function legacyResponse(state: unknown): Json | undefined {
+function legacyResponse(state: unknown): JsonObject | undefined {
   const response = responseOf(state);
   return response?.kind === undefined && response?.role === 'assistant'
     ? response
@@ -61,7 +63,10 @@ function legacyResponse(state: unknown): Json | undefined {
 }
 
 /** Replay fields of one legacy block, if it still matches durable content. */
-function replayBlock(legacy: unknown, durable: ContentBlock): Json | undefined {
+function replayBlock(
+  legacy: unknown,
+  durable: ContentBlock,
+): JsonObject | undefined {
   if (!isObject(legacy) || HARNESS_TYPE[String(legacy.type)] !== durable.type) {
     return undefined;
   }
@@ -74,13 +79,15 @@ function replayBlock(legacy: unknown, durable: ContentBlock): Json | undefined {
           }
         : undefined;
     case 'reasoning':
-      return {
-        type: 'reasoning',
-        ...optionalString('thinkingSignature', legacy.thinkingSignature),
-        ...(typeof legacy.redacted === 'boolean'
-          ? {redacted: legacy.redacted}
-          : {}),
-      };
+      return legacy.thinking === durable.text
+        ? {
+            type: 'reasoning',
+            ...optionalString('thinkingSignature', legacy.thinkingSignature),
+            ...(typeof legacy.redacted === 'boolean'
+              ? {redacted: legacy.redacted}
+              : {}),
+          }
+        : undefined;
     case 'tool-call':
       return legacy.id === durable.id && legacy.name === durable.name
         ? {
@@ -100,12 +107,12 @@ function replayBlock(legacy: unknown, durable: ContentBlock): Json | undefined {
  * `model` whose every block matches the durable content.
  */
 function upgradeLegacy(
-  legacy: Json,
+  legacy: JsonObject,
   content: readonly ContentBlock[],
   model: string,
-): Json | undefined {
+): JsonObject | undefined {
   if (
-    legacy.provider !== WIRE_PROVIDER ||
+    legacy.provider !== COPILOT_WIRE_PROVIDER ||
     typeof legacy.api !== 'string' ||
     legacy.model !== model ||
     !STOP_REASONS.has(legacy.stopReason) ||
@@ -114,7 +121,7 @@ function upgradeLegacy(
   ) {
     return undefined;
   }
-  const blocks: Json[] = [];
+  const blocks: JsonObject[] = [];
   for (const [index, durable] of content.entries()) {
     const block = replayBlock(legacy.content[index], durable);
     if (block === undefined) {
@@ -127,7 +134,7 @@ function upgradeLegacy(
       kind: 'pi-ai',
       version: 2,
       api: legacy.api,
-      provider: WIRE_PROVIDER,
+      provider: COPILOT_WIRE_PROVIDER,
       model,
       ...optionalString('responseModel', legacy.responseModel),
       ...optionalString('responseId', legacy.responseId),
@@ -143,19 +150,22 @@ function projectAssistant(message: AssistantMessage): AssistantMessage {
   if (source.provider !== BRIDGE_PROVIDER) {
     return message;
   }
+  // Harness saves the public Auto id; replay needs the model that answered.
   const model =
-    source.model === 'auto'
-      ? (recordedModel(source.replayState) ?? source.model)
+    source.model === AUTO_MODEL_ID
+      ? recordedModel(source.replayState)
       : source.model;
   const legacy = legacyResponse(source.replayState);
   const replayState =
-    legacy === undefined
-      ? source.replayState
-      : upgradeLegacy(legacy, message.content, model);
+    model === undefined
+      ? undefined
+      : legacy === undefined
+        ? source.replayState
+        : upgradeLegacy(legacy, message.content, model);
   const projected: ModelMessageSource = {
     kind: 'model',
-    provider: WIRE_PROVIDER,
-    model,
+    provider: COPILOT_WIRE_PROVIDER,
+    model: model ?? source.model,
     ...(replayState === undefined ? {} : {replayState}),
   };
   return {...message, source: projected};

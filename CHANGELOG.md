@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Compatibility
+
+- Existing chats continue without changes. Copilot replies saved by earlier bridge versions keep their encrypted reasoning and tool-call history when the chat continues on the same model.
+- Chats continued with this version cannot be fully replayed by an earlier bridge version. If you downgrade, earlier replies and tool results still reach the model, but encrypted reasoning from turns saved by this version is not sent again. Credits for those turns are still shown.
+
 ## 1.2.0
 
 ### Added

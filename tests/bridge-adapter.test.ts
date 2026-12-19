@@ -1294,7 +1294,7 @@ function responsesReasoningTools() {
   ];
 }
 
-const toolOutputs: Record<string, string> = {
+const toolOutputs: Readonly<Record<string, string>> = {
   list_files: 'a.txt\nconfig.json',
   read_file: '{"mode":"fast"}',
 };
@@ -1309,6 +1309,18 @@ async function recordTurn(
   assert.ok(finish?.type === 'finish');
   assert.deepEqual(finish.reason, {kind: 'tool-calls'});
   return {content: blockEnds(chunks), replayState: finish.replayState};
+}
+
+/** The response object of a recorded replay envelope, narrowed for patching. */
+function recordedResponse(state: unknown): Record<string, unknown> {
+  assert.ok(
+    typeof state === 'object' &&
+      state !== null &&
+      'response' in state &&
+      typeof state.response === 'object' &&
+      state.response !== null,
+  );
+  return Object.fromEntries(Object.entries(state.response));
 }
 
 /** Saved history: the user prompt, the recorded assistant turn, and one result per call. */
@@ -1400,7 +1412,7 @@ test('stock route replays a legacy Copilot turn on the same model exactly as the
   const turn = await recordTurn(current, 'gpt-6');
   const legacyState = {
     response: {
-      ...(turn.replayState as {response: object}).response,
+      ...recordedResponse(turn.replayState),
       copilotNanoAiu: 1234,
     },
   };
@@ -1492,17 +1504,25 @@ test('stock route sends neutral history when a legacy turn cannot be replayed', 
   const http = fakeFetch(
     t,
     sse(responsesReasoningTools()),
-    ...Array.from({length: 6}, () => sse(responsesText('done'))),
+    ...Array.from({length: 9}, () => sse(responsesText('done'))),
   );
   const turn = await recordTurn(adapter().instance, 'gpt-6');
-  const legacy = (turn.replayState as {response: Record<string, unknown>})
-    .response;
+  const legacy = recordedResponse(turn.replayState);
   const patched = (patch: Record<string, unknown>) => ({
     response: {...legacy, ...patch},
   });
   const withoutCalls = turn.content.filter(
     (block) => block.type !== 'tool-call',
   );
+  const edited = (
+    type: ContentBlock['type'],
+    edit: (block: ContentBlock) => ContentBlock,
+  ) => {
+    const index = turn.content.findIndex((block) => block.type === type);
+    return turn.content.map((block, at) =>
+      at === index ? edit(block) : block,
+    );
+  };
   const scenarios = [
     {
       name: 'model switch',
@@ -1539,6 +1559,32 @@ test('stock route sends neutral history when a legacy turn cannot be replayed', 
         'gpt-6',
         turn.content,
         patched({stopReason: 'later'}),
+      ),
+    },
+    {
+      name: 'Auto without a recorded model',
+      target: 'gpt-6',
+      messages: savedHistory('auto', turn.content, patched({model: 'auto'})),
+    },
+    {
+      name: 'reasoning text no longer matches',
+      target: 'gpt-6',
+      messages: savedHistory(
+        'gpt-6',
+        edited('reasoning', (block) => ({...block, text: 'edited'})),
+        turn.replayState,
+      ),
+    },
+    {
+      name: 'tool call id no longer matches',
+      target: 'gpt-6',
+      messages: savedHistory(
+        'gpt-6',
+        edited('tool-call', (block) => ({
+          ...block,
+          id: ToolCallId('call_other|fc_list'),
+        })),
+        turn.replayState,
       ),
     },
     {
