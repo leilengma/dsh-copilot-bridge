@@ -38,6 +38,7 @@ import {
   selectAuto,
 } from './auto-routing.ts';
 import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
+import {projectHistory} from './history-projection.ts';
 import {piModel, type SelectableModel} from './model-mapping.ts';
 import {withCopilotNanoAiu} from './replay.ts';
 import {aborted, failureOf, waitFor} from './request-errors.ts';
@@ -306,7 +307,7 @@ export class StockCopilot {
       nanoAiu = copilotNanoAiu(protocol, event) ?? nanoAiu;
     });
     const iterator = adapter
-      .stream({...options, signal})
+      .stream({...options, messages: projectHistory(options.messages), signal})
       [Symbol.asyncIterator]();
     let usage: Extract<StreamChunk, {type: 'usage'}> | undefined;
     try {

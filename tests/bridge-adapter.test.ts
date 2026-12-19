@@ -4,10 +4,12 @@ import {mockHttp} from './helpers/http.ts';
 import {
   attributionHeaders,
   createAssistantMessage,
+  createToolResultMessage,
   ReasoningEffortId,
   ToolCallId,
 } from '@deepseek-ai/dsh-llm';
 import type {
+  ContentBlock,
   GenerateOptions,
   RequestMessage,
   StreamChunk,
@@ -1235,6 +1237,328 @@ test('stock Auto reads credits for the selected model', async (t) => {
   assert.equal(
     reportedNanoAiu(await collect(instance.stream(request('auto')))),
     42,
+  );
+});
+
+// --- saved history on the stock route --------------------------------------------
+/** A Responses turn with encrypted reasoning, a commentary message, and two tool calls. */
+function responsesReasoningTools() {
+  const items = [
+    {
+      type: 'reasoning',
+      id: 'rs_1',
+      summary: [],
+      encrypted_content: 'ENCRYPTED-1',
+    },
+    {
+      type: 'message',
+      id: 'msg_1',
+      role: 'assistant',
+      status: 'completed',
+      phase: 'commentary',
+      content: [{type: 'output_text', text: 'Let me look.', annotations: []}],
+    },
+    {
+      type: 'function_call',
+      id: 'fc_list',
+      call_id: 'call_list',
+      name: 'list_files',
+      arguments: '{}',
+    },
+    {
+      type: 'function_call',
+      id: 'fc_read',
+      call_id: 'call_read',
+      name: 'read_file',
+      arguments: '{"path":"config.json"}',
+    },
+  ];
+  return [
+    {type: 'response.created', response: {id: 'resp_tools'}},
+    ...items.flatMap((item, index) => [
+      {
+        type: 'response.output_item.added',
+        output_index: index,
+        item: item.type === 'message' ? {...item, content: []} : item,
+      },
+      {type: 'response.output_item.done', output_index: index, item},
+    ]),
+    {
+      type: 'response.completed',
+      response: {
+        id: 'resp_tools',
+        status: 'completed',
+        usage: {input_tokens: 10, output_tokens: 5, total_tokens: 15},
+      },
+    },
+  ];
+}
+
+const toolOutputs: Record<string, string> = {
+  list_files: 'a.txt\nconfig.json',
+  read_file: '{"mode":"fast"}',
+};
+
+/** One recorded turn as Harness saves it: durable content plus the route's replay state. */
+async function recordTurn(
+  instance: BridgeAdapter,
+  model: string,
+): Promise<{content: ContentBlock[]; replayState: unknown}> {
+  const chunks = await collect(instance.stream(request(model)));
+  const finish = chunks.at(-1);
+  assert.ok(finish?.type === 'finish');
+  assert.deepEqual(finish.reason, {kind: 'tool-calls'});
+  return {content: blockEnds(chunks), replayState: finish.replayState};
+}
+
+/** Saved history: the user prompt, the recorded assistant turn, and one result per call. */
+function savedHistory(
+  sourceModel: string,
+  content: readonly ContentBlock[],
+  replayState: unknown,
+  followUp = false,
+): RequestMessage[] {
+  const results = content.flatMap((block) =>
+    block.type === 'tool-call'
+      ? [
+          createToolResultMessage({
+            callId: block.id,
+            content: [{type: 'text', text: toolOutputs[block.name] ?? ''}],
+            isError: false,
+          }),
+        ]
+      : [],
+  );
+  return [
+    user('hello'),
+    createAssistantMessage({
+      content,
+      source: {
+        provider: 'copilot-bridge',
+        model: sourceModel,
+        ...(replayState === undefined ? {} : {replayState}),
+      },
+    }),
+    ...(followUp ? [user('continue')] : results),
+  ];
+}
+
+/** The outgoing Responses input, reduced to what replay fidelity is judged by. */
+function wireHistory(body: Record<string, unknown> | undefined) {
+  assert.ok(Array.isArray(body?.input));
+  return body.input.map((item: Record<string, unknown>) => {
+    switch (item.type) {
+      case 'reasoning':
+        return {reasoning: item.id, encrypted: item.encrypted_content};
+      case 'function_call':
+        return {call: item.call_id, name: item.name};
+      case 'function_call_output':
+        return {result: item.call_id, output: item.output};
+      default:
+        return {
+          [String(item.role ?? item.type)]: item.id ?? null,
+          ...(item.phase === undefined ? {} : {phase: item.phase}),
+        };
+    }
+  });
+}
+
+/** Every call in the request has exactly one real result. */
+function assertPaired(history: ReturnType<typeof wireHistory>, name: string) {
+  const outputs = Object.values(toolOutputs);
+  for (const item of history) {
+    if ('call' in item) {
+      const results = history.filter(
+        (other) => 'result' in other && other.result === item.call,
+      );
+      assert.equal(results.length, 1, `${name}: one result for ${item.call}`);
+      assert.ok(outputs.includes(String(results[0]?.output)), name);
+    }
+  }
+  for (const item of history) {
+    if ('result' in item) {
+      assert.ok(
+        history.some((other) => 'call' in other && other.call === item.result),
+        `${name}: result ${item.result} answers a call`,
+      );
+    }
+  }
+}
+
+const hasEncryptedReasoning = (history: ReturnType<typeof wireHistory>) =>
+  history.some((item) => 'encrypted' in item && item.encrypted !== undefined);
+
+test('stock route replays a legacy Copilot turn on the same model exactly as the current route', async (t) => {
+  const http = fakeFetch(
+    t,
+    sse(responsesReasoningTools()),
+    sse(responsesText('done')),
+    sse(responsesText('done')),
+  );
+  const current = adapter().instance;
+  const stock = adapter({stock: new StockCopilot()}).instance;
+  const turn = await recordTurn(current, 'gpt-6');
+  const legacyState = {
+    response: {
+      ...(turn.replayState as {response: object}).response,
+      copilotNanoAiu: 1234,
+    },
+  };
+  const messages = savedHistory('gpt-6', turn.content, legacyState);
+  const saved = structuredClone(messages);
+  await collect(current.stream(request('gpt-6', {messages})));
+  await collect(stock.stream(request('gpt-6', {messages})));
+  const [, today, candidate] = http.requests.map(({body}) => body);
+  assert.deepEqual(wireHistory(candidate), wireHistory(today));
+  assert.deepEqual(wireHistory(candidate), [
+    {user: null},
+    {reasoning: 'rs_1', encrypted: 'ENCRYPTED-1'},
+    {assistant: 'msg_1', phase: 'commentary'},
+    {call: 'call_list', name: 'list_files'},
+    {call: 'call_read', name: 'read_file'},
+    {result: 'call_list', output: toolOutputs.list_files},
+    {result: 'call_read', output: toolOutputs.read_file},
+  ]);
+  // Only the outgoing request changes; credits are still read from the session.
+  assert.deepEqual(messages, saved);
+  assert.equal(
+    copilotReplayNanoAiu(
+      messages[1]?.role === 'assistant'
+        ? messages[1].source.replayState
+        : undefined,
+    ),
+    1234,
+  );
+});
+
+test('stock route replays its own turns, including a turn saved under Auto', async (t) => {
+  const http = fakeFetch(
+    t,
+    sse(responsesReasoningTools()),
+    sse(responsesText('done')),
+    sse(responsesReasoningTools()),
+    sse(responsesText('done')),
+    () => autoSelection('router-session'),
+    sse(responsesText('done')),
+    () => autoSelection('router-session'),
+    sse(responsesText('done')),
+  );
+  const current = adapter().instance;
+  const stock = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+  }).instance;
+  const legacy = await recordTurn(current, 'gpt-6');
+  await collect(
+    current.stream(
+      request('gpt-6', {
+        messages: savedHistory('gpt-6', legacy.content, legacy.replayState),
+      }),
+    ),
+  );
+  const candidate = await recordTurn(stock, 'gpt-6');
+  assert.deepEqual(candidate.content, legacy.content);
+  await collect(
+    stock.stream(
+      request('gpt-6', {
+        messages: savedHistory(
+          'gpt-6',
+          candidate.content,
+          candidate.replayState,
+        ),
+      }),
+    ),
+  );
+  // Harness saves the public `auto` source, whichever route wrote the turn.
+  for (const turn of [legacy, candidate]) {
+    await collect(
+      stock.stream(
+        request('auto', {
+          messages: savedHistory('auto', turn.content, turn.replayState),
+        }),
+      ),
+    );
+  }
+  const bodies = http.requests.map(({body}) => body);
+  const today = wireHistory(bodies[1]);
+  assert.equal(hasEncryptedReasoning(today), true);
+  for (const index of [3, 5, 7]) {
+    assert.equal(bodies[index]?.model, 'gpt-6');
+    assert.deepEqual(wireHistory(bodies[index]), today, `request ${index}`);
+  }
+});
+
+test('stock route sends neutral history when a legacy turn cannot be replayed', async (t) => {
+  const http = fakeFetch(
+    t,
+    sse(responsesReasoningTools()),
+    ...Array.from({length: 6}, () => sse(responsesText('done'))),
+  );
+  const turn = await recordTurn(adapter().instance, 'gpt-6');
+  const legacy = (turn.replayState as {response: Record<string, unknown>})
+    .response;
+  const patched = (patch: Record<string, unknown>) => ({
+    response: {...legacy, ...patch},
+  });
+  const withoutCalls = turn.content.filter(
+    (block) => block.type !== 'tool-call',
+  );
+  const scenarios = [
+    {
+      name: 'model switch',
+      target: 'grok-4.7',
+      messages: savedHistory('gpt-6', turn.content, turn.replayState),
+    },
+    {
+      name: 'Auto picked another model',
+      target: 'grok-4.7',
+      messages: savedHistory('auto', turn.content, turn.replayState),
+    },
+    {
+      name: 'another API',
+      target: 'gpt-6',
+      messages: savedHistory(
+        'claude-sonnet-5',
+        turn.content,
+        patched({api: 'anthropic-messages', model: 'claude-sonnet-5'}),
+      ),
+    },
+    {
+      name: 'another provider',
+      target: 'gpt-6',
+      messages: savedHistory(
+        'gpt-6',
+        turn.content,
+        patched({provider: 'openai'}),
+      ),
+    },
+    {
+      name: 'malformed envelope',
+      target: 'gpt-6',
+      messages: savedHistory(
+        'gpt-6',
+        turn.content,
+        patched({stopReason: 'later'}),
+      ),
+    },
+    {
+      // Today's route would replay two calls Harness never executed.
+      name: 'durable content dropped the calls',
+      target: 'gpt-6',
+      messages: savedHistory('gpt-6', withoutCalls, turn.replayState, true),
+    },
+  ];
+  const stock = adapter({stock: new StockCopilot()}).instance;
+  for (const {name, target, messages} of scenarios) {
+    await collect(stock.stream(request(target, {messages})));
+    const history = wireHistory(http.requests.at(-1)?.body);
+    assert.equal(hasEncryptedReasoning(history), false, name);
+    assertPaired(history, name);
+  }
+  const drift = wireHistory(http.requests.at(-1)?.body);
+  assert.equal(
+    drift.some((item) => 'call' in item),
+    false,
   );
 });
 
