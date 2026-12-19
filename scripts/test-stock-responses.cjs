@@ -5,7 +5,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {mkdtemp, readFile, rm, writeFile} = require('node:fs/promises');
+const {cp, mkdtemp, readFile, rm, writeFile} = require('node:fs/promises');
 const {createRequire} = require('node:module');
 const {test} = require('node:test');
 const {
@@ -40,6 +40,7 @@ const model = MODEL_IDS[0];
 const origin = 'https://copilot.invalid';
 const copilotApi = 'https://api.individual.githubcopilot.com';
 const NANO_AIU_PER_RESPONSE = 1000;
+const sessionId = 'stock-responses-qualification';
 const CREDITS_KEY = 'copilotBridgeRunCredits';
 const key = 'fixture-access-token';
 const calls = [
@@ -174,11 +175,11 @@ const answer = {
   ],
 };
 
-function stockAdapter(provider) {
+function stockAdapter(providerId) {
   const descriptor = {
     id: model,
     name: model,
-    provider,
+    provider: providerId,
     api: 'openai-responses',
     baseUrl: origin,
     contextWindow: 32000,
@@ -188,7 +189,7 @@ function stockAdapter(provider) {
     cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
   };
   const piProvider = createProvider({
-    id: provider,
+    id: providerId,
     name: 'Qualification fixture',
     models: [descriptor],
     auth: {
@@ -204,9 +205,9 @@ function stockAdapter(provider) {
   });
   const profiles = new Map([
     [
-      provider,
+      providerId,
       {
-        provider,
+        provider: providerId,
         displayName: 'Qualification fixture',
         piProvider,
         modelErrors: new Map(),
@@ -242,6 +243,7 @@ async function withLoop(
     agentModel = model,
     wireModel = agentModel,
     endpoint = '/responses',
+    switchRoute = false,
   } = {},
 ) {
   const originalFetch = globalThis.fetch;
@@ -342,7 +344,6 @@ async function withLoop(
         },
       });
     }
-    const id = 'stock-responses-qualification';
     const agentOptions = {
       provider: fixture ? provider : stockProvider,
       model: agentModel,
@@ -353,11 +354,16 @@ async function withLoop(
     await storage?.await();
     try {
       const {agent, dispose} = resume
-        ? await ctx.agentLoop.resume(ctx, {resumeSessionId: id, agentOptions})
-        : await ctx.agentLoop.createAgent(ctx, {sessionId: id, agentOptions});
+        ? await ctx.agentLoop.resume(ctx, {
+            resumeSessionId: sessionId,
+            agentOptions,
+          })
+        : await ctx.agentLoop.createAgent(ctx, {sessionId, agentOptions});
       try {
         // A resumed session keeps its saved route unless the user picks another.
-        agent.model.select(agentOptions);
+        if (switchRoute) {
+          agent.model.select(agentOptions);
+        }
         await check({agent, ctx, requests, executions, selections});
       } finally {
         await dispose();
@@ -488,7 +494,7 @@ function assertReplayFormat(events, implementation) {
   }
 }
 
-async function completeTurn({root, ...side} = {}) {
+async function completeTurn({root, ...route} = {}) {
   await withLoop(
     [
       () => sse(responseEvents([reasoning, ...toolItems])),
@@ -501,68 +507,87 @@ async function completeTurn({root, ...side} = {}) {
       const reason = turnReason(agent);
       assert.equal(reason?.kind, 'completed', JSON.stringify(reason));
       assert.equal(requests.length, 2);
-      assert.equal(selections.length, side.agentModel === 'auto' ? 2 : 0);
+      assert.equal(selections.length, route.agentModel === 'auto' ? 2 : 0);
       assert.deepEqual(executions.sort(), ['alpha', 'beta']);
       assertContinuation(requests[1]);
       assert.equal(
         events.filter((event) => event.type === 'tool/result').length,
         2,
       );
-      assertReplayFormat(events, side.implementation ?? 'stock');
+      assertReplayFormat(events, route.implementation ?? 'stock');
     },
-    {root, ...side},
+    {root, ...route},
   );
 }
 
-// The bridge's run-credits reading of the saved turn: two responses, each billed.
-function assertSavedCredits(ctx, session) {
+// The bridge's run-credits reading: every fixture response bills the same amount.
+function assertCredits(ctx, session, responses) {
   const {values} = ctx.sessionProjections.snapshot(session, [CREDITS_KEY]);
   assert.deepEqual(values[CREDITS_KEY]?.sessionTotal, {
     kind: 'reported',
-    nanoAiu: 2 * NANO_AIU_PER_RESPONSE,
+    nanoAiu: responses * NANO_AIU_PER_RESPONSE,
   });
 }
 
 const unexecuted = 'call_gamma';
 
-// Simulate durable content that no longer matches the envelope: the legacy
-// envelope claims a third call that Harness never executed or saved.
+// Simulate durable content that no longer matches the saved envelope: it now
+// claims a third call that Harness never executed or saved. This edits
+// persistence format v4 and both envelope shapes the bridge writes.
 async function addUnexecutedCall(root) {
-  const file = path.join(
-    root,
-    '_no-cwd',
-    'stock-responses-qualification',
-    'session.v4.jsonl',
-  );
+  const file = path.join(root, '_no-cwd', sessionId, 'session.v4.jsonl');
   const lines = (await readFile(file, 'utf8')).split('\n');
   const index = lines.findIndex((line) =>
     line.startsWith('{"type":"assistant/message"'),
   );
+  assert.ok(index >= 0, 'the written session has an assistant message');
   const event = JSON.parse(lines[index]);
-  const {response} = event.data.message.source.replayState;
-  assert.equal(response.kind, undefined, 'tamper only a legacy envelope');
-  response.content.push({
-    type: 'toolCall',
-    id: `${unexecuted}|fc_gamma`,
-    name: 'alpha',
-    arguments: {},
-  });
+  const {replayState} = event.data.message.source;
+  if (replayState.response.kind === 'pi-ai') {
+    // Pi v2: one replay block per durable block, without call ids.
+    replayState.blocks.push({type: 'tool-call'});
+  } else {
+    // Legacy: the whole pi-ai assistant message.
+    replayState.response.content.push({
+      type: 'toolCall',
+      id: `${unexecuted}|fc_gamma`,
+      name: 'alpha',
+      arguments: {},
+    });
+  }
   lines[index] = JSON.stringify(event);
   await writeFile(file, lines.join('\n'));
 }
 
-const native = {ids: 'original', preserveReasoning: true};
-const neutral = {ids: 'neutral', preserveReasoning: false};
+// The replayed input, reduced to what replay fidelity is judged by.
+function replayedInput(request) {
+  return request.input.map(
+    ({type, role, id, call_id, name, output, encrypted_content}) => ({
+      type,
+      role,
+      id,
+      call_id,
+      name,
+      output,
+      encrypted_content,
+    }),
+  );
+}
+
+const nativeReplay = {ids: 'original', preserveReasoning: true};
+const neutralReplay = {ids: 'neutral', preserveReasoning: false};
 const legacy = {implementation: 'legacy'};
 const candidate = {implementation: 'candidate'};
 const auto = {agentModel: 'auto', wireModel: model};
-const switched = {agentModel: MODEL_IDS[1]};
-const completions = {endpoint: '/chat/completions'};
+const otherModel = {agentModel: MODEL_IDS[1]};
+const chatCompletions = {endpoint: '/chat/completions'};
 // Fresh-process resume cases (#31). `stock` is the bare stock adapter; the
 // first four document the unprojected baseline, not candidate behavior.
+// `sameAsLegacy` also resumes a copy of the session on the legacy route and
+// requires the same replayed input.
 const restartCases = {
-  'stock → stock': {writer: {}, reader: {}, expect: native},
-  'legacy → legacy': {writer: legacy, reader: legacy, expect: native},
+  'stock → stock': {writer: {}, reader: {}, expect: nativeReplay},
+  'legacy → legacy': {writer: legacy, reader: legacy, expect: nativeReplay},
   'legacy → stock': {
     writer: legacy,
     reader: {},
@@ -576,53 +601,61 @@ const restartCases = {
   'legacy → candidate, same model': {
     writer: legacy,
     reader: candidate,
-    expect: native,
+    expect: nativeReplay,
+    sameAsLegacy: true,
   },
   'candidate → candidate, same model': {
     writer: candidate,
     reader: candidate,
-    expect: native,
+    expect: nativeReplay,
   },
   'legacy → candidate, Auto selects the saved model again': {
     writer: {...legacy, ...auto},
     reader: {...candidate, ...auto},
-    expect: native,
+    expect: nativeReplay,
+    sameAsLegacy: true,
   },
   'candidate → candidate, Auto selects the saved model again': {
     writer: {...candidate, ...auto},
     reader: {...candidate, ...auto},
-    expect: native,
+    expect: nativeReplay,
   },
   'legacy → candidate, model switch': {
     writer: legacy,
-    reader: {...candidate, ...switched},
-    expect: neutral,
+    reader: {...candidate, ...otherModel},
+    expect: neutralReplay,
   },
   'candidate → candidate, model switch': {
     writer: candidate,
-    reader: {...candidate, ...switched},
-    expect: neutral,
+    reader: {...candidate, ...otherModel},
+    expect: neutralReplay,
   },
   'legacy → candidate, model moved to Chat Completions': {
     writer: legacy,
-    reader: {...candidate, ...completions},
-    expect: neutral,
+    reader: {...candidate, ...chatCompletions},
+    expect: neutralReplay,
   },
   'candidate → candidate, model moved to Chat Completions': {
     writer: candidate,
-    reader: {...candidate, ...completions},
-    expect: neutral,
+    reader: {...candidate, ...chatCompletions},
+    expect: neutralReplay,
   },
   'native Copilot provider → candidate': {
     writer: {stockProvider: 'github-copilot'},
     reader: candidate,
-    expect: neutral,
+    expect: neutralReplay,
   },
   'legacy → candidate, envelope claims an unexecuted call': {
     writer: legacy,
     tamper: addUnexecutedCall,
     reader: candidate,
-    expect: neutral,
+    expect: neutralReplay,
+  },
+  'candidate → candidate, envelope claims an unexecuted call': {
+    writer: candidate,
+    tamper: addUnexecutedCall,
+    reader: candidate,
+    expect: neutralReplay,
   },
   'candidate → legacy (downgrade)': {
     writer: candidate,
@@ -634,20 +667,30 @@ const restartCases = {
 const isBridge = ({implementation}) =>
   implementation === 'legacy' || implementation === 'candidate';
 
-async function resumeTurn(root, {writer, reader, expect}) {
-  const answers = {
-    '/chat/completions': () => completionEvents(reader.wireModel ?? model),
-  };
+// The Harness provider and model a session runs on.
+const routeOf = (side) => [
+  isBridge(side) ? provider : (side.stockProvider ?? provider),
+  side.agentModel ?? model,
+];
+
+async function resumeTurn(root, {writer, reader, expect, tamper}) {
+  const [writerProvider, writerModel] = routeOf(writer);
+  const [readerProvider, readerModel] = routeOf(reader);
+  const bridgeCredits = isBridge(writer) && isBridge(reader);
   await withLoop(
-    [answers[reader.endpoint] ?? (() => sse(responseEvents([answer])))],
+    [
+      reader.endpoint === '/chat/completions'
+        ? () => completionEvents(reader.wireModel ?? readerModel)
+        : () => sse(responseEvents([answer])),
+    ],
     async ({agent, ctx, requests, executions, selections}) => {
       const savedEvents = agent.session.snapshotEvents(0);
       assert.equal(
         savedEvents.filter(({type}) => type === 'tool/result').length,
         2,
       );
-      if (isBridge(writer) && isBridge(reader)) {
-        assertSavedCredits(ctx, agent.session);
+      if (bridgeCredits) {
+        assertCredits(ctx, agent.session, 2);
       }
       send(agent);
       await agent.whenIdle();
@@ -656,26 +699,62 @@ async function resumeTurn(root, {writer, reader, expect}) {
       assert.equal(requests.length, 1);
       assert.equal(selections.length, reader.agentModel === 'auto' ? 1 : 0);
       assertContinuation(requests[0], expect);
-      assert.ok(!JSON.stringify(requests[0]).includes(unexecuted));
+      if (tamper) {
+        assert.ok(!JSON.stringify(requests[0]).includes(unexecuted));
+      }
       assert.deepEqual(executions, []);
+      if (bridgeCredits) {
+        assertCredits(ctx, agent.session, 3);
+      }
+      if (Array.isArray(requests[0].input)) {
+        await writeFile(
+          path.join(root, 'replayed-input.json'),
+          JSON.stringify(replayedInput(requests[0])),
+        );
+      }
     },
-    {root, resume: true, ...reader},
+    {
+      root,
+      resume: true,
+      switchRoute:
+        writerProvider !== readerProvider || writerModel !== readerModel,
+      ...reader,
+    },
+  );
+}
+
+function runPhase(phase, root, caseName) {
+  const child = spawnSync(
+    process.execPath,
+    [...process.execArgv, __filename, modules, phase, root, caseName],
+    {encoding: 'utf8', timeout: 10000},
+  );
+  assert.ifError(child.error);
+  assert.equal(
+    child.status,
+    0,
+    `${phase} ${caseName}:\n${child.stdout}\n${child.stderr}`,
   );
 }
 
 const [phase, root, caseName] = process.argv.slice(3);
 if (phase) {
-  assert.ok(phase === 'write' || phase === 'resume');
-  assert.ok(root);
   assert.ok(Object.hasOwn(restartCases, caseName), caseName);
+  assert.ok(root);
   const restart = restartCases[caseName];
   if (phase === 'write') {
     test(`write a completed turn for ${caseName}`, {timeout: 10000}, () =>
       completeTurn({root, ...restart.writer}),
     );
-  } else {
+  } else if (phase === 'resume') {
     test(`resume ${caseName}`, {timeout: 10000}, () =>
       resumeTurn(root, restart),
+    );
+  } else {
+    // Today's bridge resuming the same saved session, for comparison.
+    assert.equal(phase, 'resume-legacy');
+    test(`resume ${caseName} on the legacy route`, {timeout: 10000}, () =>
+      resumeTurn(root, {...restart, reader: {...restart.reader, ...legacy}}),
     );
   }
 } else {
@@ -689,33 +768,35 @@ if (phase) {
     {timeout: 10000},
     () => completeTurn(candidate),
   );
-  for (const [caseName, {tamper}] of Object.entries(restartCases)) {
+  for (const [caseName, {tamper, sameAsLegacy}] of Object.entries(
+    restartCases,
+  )) {
     test(
       `${caseName}: reuse durable tool results after fresh-process resume`,
-      {timeout: 25000},
+      {timeout: 40000},
       async () => {
         const root = await mkdtemp(
           path.join(os.tmpdir(), 'copilot-stock-responses-'),
         );
+        const copy = `${root}-legacy`;
         try {
-          for (const phase of ['write', 'resume']) {
-            if (phase === 'resume') {
-              await tamper?.(root);
-            }
-            const child = spawnSync(
-              process.execPath,
-              [...process.execArgv, __filename, modules, phase, root, caseName],
-              {encoding: 'utf8', timeout: 10000},
-            );
-            assert.ifError(child.error);
-            assert.equal(
-              child.status,
-              0,
-              `${phase}:\n${child.stdout}\n${child.stderr}`,
-            );
+          runPhase('write', root, caseName);
+          await tamper?.(root);
+          if (sameAsLegacy) {
+            await cp(root, copy, {recursive: true});
+            runPhase('resume-legacy', copy, caseName);
+          }
+          runPhase('resume', root, caseName);
+          if (sameAsLegacy) {
+            const replayed = async (dir) =>
+              JSON.parse(
+                await readFile(path.join(dir, 'replayed-input.json'), 'utf8'),
+              );
+            assert.deepEqual(await replayed(root), await replayed(copy));
           }
         } finally {
           await rm(root, {recursive: true, force: true});
+          await rm(copy, {recursive: true, force: true});
         }
       },
     );
