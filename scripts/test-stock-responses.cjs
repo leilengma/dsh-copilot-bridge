@@ -5,7 +5,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {mkdtemp, rm} = require('node:fs/promises');
+const {mkdtemp, readFile, rm, writeFile} = require('node:fs/promises');
 const {createRequire} = require('node:module');
 const {test} = require('node:test');
 const {
@@ -38,6 +38,9 @@ const {openAIResponsesApi} = load(
 const provider = BRIDGE;
 const model = MODEL_IDS[0];
 const origin = 'https://copilot.invalid';
+const copilotApi = 'https://api.individual.githubcopilot.com';
+const NANO_AIU_PER_RESPONSE = 1000;
+const CREDITS_KEY = 'copilotBridgeRunCredits';
 const key = 'fixture-access-token';
 const calls = [
   {
@@ -87,8 +90,62 @@ function responseEvents(items) {
         status: 'completed',
         usage: {input_tokens: 10, output_tokens: 5},
       },
+      copilot_usage: {total_nano_aiu: NANO_AIU_PER_RESPONSE},
     },
   ];
+}
+
+// A Chat Completions answer, for a resumed session whose model changed API.
+function completionEvents(wireModel) {
+  const chunk = (choice, extra = {}) => ({
+    id: 'chatcmpl_fixture',
+    object: 'chat.completion.chunk',
+    model: wireModel,
+    choices: [{index: 0, ...choice}],
+    ...extra,
+  });
+  const lines = [
+    chunk({
+      delta: {role: 'assistant', content: 'Both tools finished.'},
+      finish_reason: null,
+    }),
+    chunk(
+      {delta: {}, finish_reason: 'stop'},
+      {
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          copilot_usage: {total_nano_aiu: NANO_AIU_PER_RESPONSE},
+        },
+      },
+    ),
+  ];
+  return new Response(
+    encoder.encode(
+      lines.map((line) => `data: ${JSON.stringify(line)}\n\n`).join('') +
+        'data: [DONE]\n\n',
+    ),
+    {headers: {'content-type': 'text/event-stream'}},
+  );
+}
+
+// The bridge catalog: both models are in the Auto pool and use one endpoint.
+function catalogPayload(endpoint = '/responses') {
+  return {
+    data: MODEL_IDS.map((id) => ({
+      id,
+      name: `Fixture ${id}`,
+      model_picker_enabled: true,
+      supported_endpoints: [endpoint],
+      billing: {auto_discount: 0},
+      capabilities: {
+        type: 'chat',
+        limits: {max_context_window_tokens: 200000, max_output_tokens: 32000},
+        supports: {tool_calls: true, streaming: true},
+      },
+    })),
+  };
 }
 
 function sse(events) {
@@ -117,7 +174,7 @@ const answer = {
   ],
 };
 
-function stockAdapter() {
+function stockAdapter(provider) {
   const descriptor = {
     id: model,
     name: model,
@@ -177,19 +234,28 @@ function stockAdapter() {
 async function withLoop(
   upstreams,
   check,
-  {root, resume = false, implementation = 'stock'} = {},
+  {
+    root,
+    resume = false,
+    implementation = 'stock',
+    stockProvider = provider,
+    agentModel = model,
+    wireModel = agentModel,
+    endpoint = '/responses',
+  } = {},
 ) {
   const originalFetch = globalThis.fetch;
   const originalConnect = net.Socket.prototype.connect;
   const requests = [];
   const violations = [];
   const executions = [];
+  const selections = [];
   async function dispatch(readBody, signal) {
     let slot;
     try {
       const body = await readBody();
       slot = requests.push(body) - 1;
-      assert.equal(body.model, model);
+      assert.equal(body.model, wireModel);
       assert.ok(upstreams[slot], `unexpected request ${slot + 1}`);
     } catch (error) {
       violations.push(error.message);
@@ -202,10 +268,22 @@ async function withLoop(
     implementation === 'stock'
       ? undefined
       : await createHarnessFixture({
+          catalog: catalogPayload(endpoint),
           inference: new Map([
             [
-              'https://api.individual.githubcopilot.com/responses',
+              `${copilotApi}${endpoint}`,
               (init) => dispatch(() => JSON.parse(init.body), init.signal),
+            ],
+            [
+              `${copilotApi}/auto`,
+              async (init) => {
+                selections.push(JSON.parse(init.body).prompt);
+                return Response.json({
+                  selected_model: {id: wireModel},
+                  session_token: 'fixture-auto-session',
+                  expires_at: Math.floor(Date.now() / 1000) + 300,
+                });
+              },
             ],
           ]),
         });
@@ -229,7 +307,10 @@ async function withLoop(
           return request.json();
         }, request.signal);
       };
-      new LlmRuntime(ctx).registerAdapter([provider], stockAdapter());
+      new LlmRuntime(ctx).registerAdapter(
+        [stockProvider],
+        stockAdapter(stockProvider),
+      );
     }
     for (const plugin of [
       SessionProjectionRegistry,
@@ -262,7 +343,10 @@ async function withLoop(
       });
     }
     const id = 'stock-responses-qualification';
-    const agentOptions = {provider, model};
+    const agentOptions = {
+      provider: fixture ? provider : stockProvider,
+      model: agentModel,
+    };
     const storage = root
       ? ctx.plugin(persistence, {root, compression: 'none'})
       : undefined;
@@ -272,7 +356,9 @@ async function withLoop(
         ? await ctx.agentLoop.resume(ctx, {resumeSessionId: id, agentOptions})
         : await ctx.agentLoop.createAgent(ctx, {sessionId: id, agentOptions});
       try {
-        await check({agent, requests, executions});
+        // A resumed session keeps its saved route unless the user picks another.
+        agent.model.select(agentOptions);
+        await check({agent, ctx, requests, executions, selections});
       } finally {
         await dispose();
       }
@@ -304,36 +390,73 @@ function send(agent) {
   );
 }
 
+function outputText(value) {
+  return typeof value === 'string'
+    ? value
+    : value.map((part) => part.text ?? '').join('');
+}
+
+// The calls and results a request replays, on either wire format.
+function wirePairs(request) {
+  if (Array.isArray(request.input)) {
+    return {
+      toolCalls: request.input
+        .filter(({type}) => type === 'function_call')
+        .map(({call_id, name}) => [call_id, name]),
+      outputs: request.input
+        .filter(({type}) => type === 'function_call_output')
+        .map(({call_id, output}) => [call_id, outputText(output)]),
+    };
+  }
+  return {
+    toolCalls: request.messages
+      .flatMap((message) => message.tool_calls ?? [])
+      .map(({id, function: {name}}) => [id, name]),
+    outputs: request.messages
+      .filter(({role}) => role === 'tool')
+      .map(({tool_call_id, content}) => [tool_call_id, outputText(content)]),
+  };
+}
+
+/**
+ * Each original call is replayed once, with exactly its own result. `ids`
+ * pins the call ids: `original`, the bare-stock legacy `fallback`, or
+ * `neutral`, where only the pairing is judged.
+ */
 function assertContinuation(
   request,
-  {legacyFallback = false, preserveReasoning = true} = {},
+  {ids = 'original', preserveReasoning = true} = {},
 ) {
-  const expected = calls.map(({call_id, id, name, output}) => ({
-    id: legacyFallback ? `${call_id}_${id}` : call_id,
-    name,
-    output,
-  }));
-  const toolCalls = request.input.filter(({type}) => type === 'function_call');
-  const outputs = request.input.filter(
-    ({type}) => type === 'function_call_output',
-  );
+  const {toolCalls, outputs} = wirePairs(request);
+  const byName = new Map(toolCalls.map(([id, name]) => [name, id]));
+  assert.equal(toolCalls.length, calls.length, JSON.stringify(toolCalls));
+  assert.equal(byName.size, calls.length);
+  assert.equal(new Set(toolCalls.map(([id]) => id)).size, calls.length);
+  if (ids !== 'neutral') {
+    assert.deepEqual(
+      calls.map(({name}) => byName.get(name)),
+      calls.map(({call_id, id}) =>
+        ids === 'fallback' ? `${call_id}_${id}` : call_id,
+      ),
+    );
+  }
   assert.deepEqual(
-    toolCalls.map(({call_id, name}) => [call_id, name]).sort(),
-    expected.map(({id, name}) => [id, name]),
+    outputs.sort(),
+    calls.map(({name, output}) => [byName.get(name), output]).sort(),
   );
-  assert.deepEqual(
-    outputs.map(({call_id, output}) => [call_id, output]).sort(),
-    expected.map(({id, output}) => [id, output]),
+  // Encrypted reasoning crosses a restart only when the turn replays natively.
+  assert.equal(
+    JSON.stringify(request).includes(reasoning.encrypted_content),
+    preserveReasoning,
   );
-  assert.deepEqual(
-    request.input
-      .filter(
-        ({type, encrypted_content}) =>
-          type === 'reasoning' && encrypted_content,
-      )
-      .map(({id, encrypted_content}) => [id, encrypted_content]),
-    preserveReasoning ? [[reasoning.id, reasoning.encrypted_content]] : [],
-  );
+  if (Array.isArray(request.input) && preserveReasoning) {
+    assert.deepEqual(
+      request.input
+        .filter(({type}) => type === 'reasoning')
+        .map(({id, encrypted_content}) => [id, encrypted_content]),
+      [[reasoning.id, reasoning.encrypted_content]],
+    );
+  }
 }
 
 function turnReason(agent, previousEventCount = 0) {
@@ -365,70 +488,196 @@ function assertReplayFormat(events, implementation) {
   }
 }
 
-async function completeTurn({root, implementation = 'stock'} = {}) {
+async function completeTurn({root, ...side} = {}) {
   await withLoop(
     [
       () => sse(responseEvents([reasoning, ...toolItems])),
       () => sse(responseEvents([answer])),
     ],
-    async ({agent, requests, executions}) => {
+    async ({agent, requests, executions, selections}) => {
       send(agent);
       await agent.whenIdle();
       const events = agent.session.snapshotEvents(0);
       const reason = turnReason(agent);
       assert.equal(reason?.kind, 'completed', JSON.stringify(reason));
       assert.equal(requests.length, 2);
+      assert.equal(selections.length, side.agentModel === 'auto' ? 2 : 0);
       assert.deepEqual(executions.sort(), ['alpha', 'beta']);
       assertContinuation(requests[1]);
       assert.equal(
         events.filter((event) => event.type === 'tool/result').length,
         2,
       );
-      assertReplayFormat(events, implementation);
+      assertReplayFormat(events, side.implementation ?? 'stock');
     },
-    {root, implementation},
+    {root, ...side},
   );
 }
 
-const [phase, root, implementation, writer] = process.argv.slice(3);
+// The bridge's run-credits reading of the saved turn: two responses, each billed.
+function assertSavedCredits(ctx, session) {
+  const {values} = ctx.sessionProjections.snapshot(session, [CREDITS_KEY]);
+  assert.deepEqual(values[CREDITS_KEY]?.sessionTotal, {
+    kind: 'reported',
+    nanoAiu: 2 * NANO_AIU_PER_RESPONSE,
+  });
+}
+
+const unexecuted = 'call_gamma';
+
+// Simulate durable content that no longer matches the envelope: the legacy
+// envelope claims a third call that Harness never executed or saved.
+async function addUnexecutedCall(root) {
+  const file = path.join(
+    root,
+    '_no-cwd',
+    'stock-responses-qualification',
+    'session.v4.jsonl',
+  );
+  const lines = (await readFile(file, 'utf8')).split('\n');
+  const index = lines.findIndex((line) =>
+    line.startsWith('{"type":"assistant/message"'),
+  );
+  const event = JSON.parse(lines[index]);
+  const {response} = event.data.message.source.replayState;
+  assert.equal(response.kind, undefined, 'tamper only a legacy envelope');
+  response.content.push({
+    type: 'toolCall',
+    id: `${unexecuted}|fc_gamma`,
+    name: 'alpha',
+    arguments: {},
+  });
+  lines[index] = JSON.stringify(event);
+  await writeFile(file, lines.join('\n'));
+}
+
+const native = {ids: 'original', preserveReasoning: true};
+const neutral = {ids: 'neutral', preserveReasoning: false};
+const legacy = {implementation: 'legacy'};
+const candidate = {implementation: 'candidate'};
+const auto = {agentModel: 'auto', wireModel: model};
+const switched = {agentModel: MODEL_IDS[1]};
+const completions = {endpoint: '/chat/completions'};
+// Fresh-process resume cases (#31). `stock` is the bare stock adapter; the
+// first four document the unprojected baseline, not candidate behavior.
+const restartCases = {
+  'stock → stock': {writer: {}, reader: {}, expect: native},
+  'legacy → legacy': {writer: legacy, reader: legacy, expect: native},
+  'legacy → stock': {
+    writer: legacy,
+    reader: {},
+    expect: {ids: 'fallback', preserveReasoning: false},
+  },
+  'stock → legacy': {
+    writer: {},
+    reader: legacy,
+    expect: {ids: 'original', preserveReasoning: false},
+  },
+  'legacy → candidate, same model': {
+    writer: legacy,
+    reader: candidate,
+    expect: native,
+  },
+  'candidate → candidate, same model': {
+    writer: candidate,
+    reader: candidate,
+    expect: native,
+  },
+  'legacy → candidate, Auto selects the saved model again': {
+    writer: {...legacy, ...auto},
+    reader: {...candidate, ...auto},
+    expect: native,
+  },
+  'candidate → candidate, Auto selects the saved model again': {
+    writer: {...candidate, ...auto},
+    reader: {...candidate, ...auto},
+    expect: native,
+  },
+  'legacy → candidate, model switch': {
+    writer: legacy,
+    reader: {...candidate, ...switched},
+    expect: neutral,
+  },
+  'candidate → candidate, model switch': {
+    writer: candidate,
+    reader: {...candidate, ...switched},
+    expect: neutral,
+  },
+  'legacy → candidate, model moved to Chat Completions': {
+    writer: legacy,
+    reader: {...candidate, ...completions},
+    expect: neutral,
+  },
+  'candidate → candidate, model moved to Chat Completions': {
+    writer: candidate,
+    reader: {...candidate, ...completions},
+    expect: neutral,
+  },
+  'native Copilot provider → candidate': {
+    writer: {stockProvider: 'github-copilot'},
+    reader: candidate,
+    expect: neutral,
+  },
+  'legacy → candidate, envelope claims an unexecuted call': {
+    writer: legacy,
+    tamper: addUnexecutedCall,
+    reader: candidate,
+    expect: neutral,
+  },
+  'candidate → legacy (downgrade)': {
+    writer: candidate,
+    reader: legacy,
+    expect: {ids: 'original', preserveReasoning: false},
+  },
+};
+
+const isBridge = ({implementation}) =>
+  implementation === 'legacy' || implementation === 'candidate';
+
+async function resumeTurn(root, {writer, reader, expect}) {
+  const answers = {
+    '/chat/completions': () => completionEvents(reader.wireModel ?? model),
+  };
+  await withLoop(
+    [answers[reader.endpoint] ?? (() => sse(responseEvents([answer])))],
+    async ({agent, ctx, requests, executions, selections}) => {
+      const savedEvents = agent.session.snapshotEvents(0);
+      assert.equal(
+        savedEvents.filter(({type}) => type === 'tool/result').length,
+        2,
+      );
+      if (isBridge(writer) && isBridge(reader)) {
+        assertSavedCredits(ctx, agent.session);
+      }
+      send(agent);
+      await agent.whenIdle();
+      const reason = turnReason(agent, savedEvents.length);
+      assert.equal(reason?.kind, 'completed', JSON.stringify(reason));
+      assert.equal(requests.length, 1);
+      assert.equal(selections.length, reader.agentModel === 'auto' ? 1 : 0);
+      assertContinuation(requests[0], expect);
+      assert.ok(!JSON.stringify(requests[0]).includes(unexecuted));
+      assert.deepEqual(executions, []);
+    },
+    {root, resume: true, ...reader},
+  );
+}
+
+const [phase, root, caseName] = process.argv.slice(3);
 if (phase) {
   assert.ok(phase === 'write' || phase === 'resume');
   assert.ok(root);
-  assert.ok(['legacy', 'stock'].includes(implementation));
-  assert.ok(['legacy', 'stock'].includes(writer));
-}
-if (phase === 'write') {
-  test(`write a completed ${implementation} turn`, {timeout: 10000}, () =>
-    completeTurn({root, implementation}),
-  );
-} else if (phase === 'resume') {
-  test(
-    `resume a persisted turn through ${implementation}`,
-    {timeout: 10000},
-    async () => {
-      await withLoop(
-        [() => sse(responseEvents([answer]))],
-        async ({agent, requests, executions}) => {
-          const savedEvents = agent.session.snapshotEvents(0);
-          assert.equal(
-            savedEvents.filter(({type}) => type === 'tool/result').length,
-            2,
-          );
-          send(agent);
-          await agent.whenIdle();
-          const reason = turnReason(agent, savedEvents.length);
-          assert.equal(reason?.kind, 'completed', JSON.stringify(reason));
-          assert.equal(requests.length, 1);
-          assertContinuation(requests[0], {
-            legacyFallback: writer === 'legacy' && implementation === 'stock',
-            preserveReasoning: writer === implementation,
-          });
-          assert.deepEqual(executions, []);
-        },
-        {root, resume: true, implementation},
-      );
-    },
-  );
+  assert.ok(Object.hasOwn(restartCases, caseName), caseName);
+  const restart = restartCases[caseName];
+  if (phase === 'write') {
+    test(`write a completed turn for ${caseName}`, {timeout: 10000}, () =>
+      completeTurn({root, ...restart.writer}),
+    );
+  } else {
+    test(`resume ${caseName}`, {timeout: 10000}, () =>
+      resumeTurn(root, restart),
+    );
+  }
 } else {
   test(
     'stock Responses continues a real Harness turn with two distinct tool results',
@@ -438,44 +687,31 @@ if (phase === 'write') {
   test(
     'candidate route continues a real Harness turn with two distinct tool results',
     {timeout: 10000},
-    () => completeTurn({implementation: 'candidate'}),
+    () => completeTurn(candidate),
   );
-  for (const [writer, reader] of [
-    ['stock', 'stock'],
-    ['legacy', 'legacy'],
-    ['legacy', 'stock'],
-    ['stock', 'legacy'],
-  ]) {
+  for (const [caseName, {tamper}] of Object.entries(restartCases)) {
     test(
-      `${writer} → ${reader}: reuse durable tool results after fresh-process resume`,
+      `${caseName}: reuse durable tool results after fresh-process resume`,
       {timeout: 25000},
       async () => {
         const root = await mkdtemp(
           path.join(os.tmpdir(), 'copilot-stock-responses-'),
         );
         try {
-          for (const [phase, implementation] of [
-            ['write', writer],
-            ['resume', reader],
-          ]) {
+          for (const phase of ['write', 'resume']) {
+            if (phase === 'resume') {
+              await tamper?.(root);
+            }
             const child = spawnSync(
               process.execPath,
-              [
-                ...process.execArgv,
-                __filename,
-                modules,
-                phase,
-                root,
-                implementation,
-                writer,
-              ],
+              [...process.execArgv, __filename, modules, phase, root, caseName],
               {encoding: 'utf8', timeout: 10000},
             );
             assert.ifError(child.error);
             assert.equal(
               child.status,
               0,
-              `${phase} (${implementation}):\n${child.stdout}\n${child.stderr}`,
+              `${phase}:\n${child.stdout}\n${child.stderr}`,
             );
           }
         } finally {

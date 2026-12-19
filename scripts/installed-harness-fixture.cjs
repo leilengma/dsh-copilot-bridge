@@ -53,7 +53,8 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
     assert.equal(init.redirect, 'error')
     assert.equal(init.signal.aborted, false)
     const headers = new Headers(init.headers)
-    assert.match(headers.get('user-agent'), /^deepseek-harness\//)
+    // Auto routing identifies as the Copilot editor; every other call as Harness.
+    assert.match(headers.get('user-agent'), url.endsWith('/auto') ? /^GitHubCopilotChat\// : /^deepseek-harness\//)
     if (url === managedSettingsUrl) {
       assert.equal(headers.get('authorization'), 'Bearer fixture-bridge-oauth')
       return Response.json({ model: 'unmanaged' })
