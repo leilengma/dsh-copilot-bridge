@@ -12,7 +12,10 @@ import {
   createProvider,
   defaultProviderAuthContext,
   InMemoryCredentialStore,
+  type Api,
+  type Model,
   type ProviderStreams,
+  type StreamOptions,
 } from '@earendil-works/pi-ai';
 import * as anthropicMessages from '@earendil-works/pi-ai/api/anthropic-messages';
 import * as openAIResponses from '@earendil-works/pi-ai/api/openai-responses';
@@ -23,6 +26,7 @@ import {
 import type {AccessToken} from '../../auth/access-token.ts';
 import type {
   AutoCatalogModel,
+  CatalogProtocol,
   CatalogSnapshot,
   SupportedCatalogModel,
 } from '../../copilot/live-catalog.ts';
@@ -33,7 +37,9 @@ import {
   autoMaxTokens,
   selectAuto,
 } from './auto-routing.ts';
+import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
 import {piModel, type SelectableModel} from './model-mapping.ts';
+import {withCopilotNanoAiu} from './replay.ts';
 import {aborted, failureOf, waitFor} from './request-errors.ts';
 
 export function usesStockProtocol(model: SelectableModel): boolean {
@@ -45,34 +51,57 @@ export function usesStockProtocol(model: SelectableModel): boolean {
 
 type BeforeSend = (input: Parameters<typeof globalThis.fetch>[0]) => void;
 type StockAdapterOptions = ConstructorParameters<typeof PiAiAdapter>[0];
+type StockProtocol = Extract<
+  CatalogProtocol,
+  'openai-responses' | 'anthropic-messages'
+>;
+
+interface WireHooks {
+  readonly beforeSend?: BeforeSend;
+  /** Sees each parsed upstream event before Pi normalizes it. */
+  readonly onEvent?:
+    | ((protocol: StockProtocol, event: unknown) => void)
+    | undefined;
+}
 
 /** Dispatch under the bridge route, but keep Pi's Copilot wire behavior. */
 function copilotWire(
+  protocol: StockProtocol,
   api: ProviderStreams,
-  beforeSend?: BeforeSend,
+  {beforeSend, onEvent}: WireHooks,
 ): ProviderStreams {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     beforeSend?.(input);
     return globalThis.fetch(input, {...init, redirect: 'error'});
   };
+  const wire = <O extends StreamOptions>(options: O | undefined) => ({
+    ...options,
+    fetch,
+    async onProviderStreamEvent(event: unknown, model: Model<Api>) {
+      onEvent?.(protocol, event);
+      await options?.onProviderStreamEvent?.(event, model);
+    },
+  });
   return {
     stream: (model, context, options) =>
-      api.stream({...model, provider: 'github-copilot'}, context, {
-        ...options,
-        fetch,
-      }),
+      api.stream(
+        {...model, provider: 'github-copilot'},
+        context,
+        wire(options),
+      ),
     streamSimple: (model, context, options) =>
-      api.streamSimple({...model, provider: 'github-copilot'}, context, {
-        ...options,
-        fetch,
-      }),
+      api.streamSimple(
+        {...model, provider: 'github-copilot'},
+        context,
+        wire(options),
+      ),
   };
 }
 
 function profileFor(
   models: readonly SupportedCatalogModel[],
   token: AccessToken,
-  beforeSend?: BeforeSend,
+  hooks: WireHooks,
 ): ResolvedPiAiProviderProfile {
   const displayName = 'GitHub Copilot Bridge';
   return {
@@ -98,8 +127,16 @@ function profileFor(
         },
       },
       api: {
-        'openai-responses': copilotWire(openAIResponses, beforeSend),
-        'anthropic-messages': copilotWire(anthropicMessages, beforeSend),
+        'openai-responses': copilotWire(
+          'openai-responses',
+          openAIResponses,
+          hooks,
+        ),
+        'anthropic-messages': copilotWire(
+          'anthropic-messages',
+          anthropicMessages,
+          hooks,
+        ),
       },
     }),
     modelErrors: new Map(),
@@ -119,19 +156,61 @@ function profileFor(
   };
 }
 
-/** Keeps stock dispatch generations separate from the bridge's live picker. */
+/** What a stock call is bound to when it is prepared or Auto selects. */
+interface StockCall {
+  readonly adapterClass: typeof PiAiAdapter;
+  readonly models: readonly SupportedCatalogModel[];
+  readonly token: AccessToken;
+  /** Auto's pinned route; it never enters a concrete model's adapter. */
+  readonly auto?: {readonly sessionToken: string; readonly expiresAt: number};
+}
+
+/** One private stock adapter, so its credential and billing stay in one attempt. */
+function stockAdapter(
+  {adapterClass, models, token, auto}: StockCall,
+  signal: AbortSignal,
+  onEvent?: WireHooks['onEvent'],
+): PiAiAdapter {
+  if (auto === undefined) {
+    const profiles = new Map([
+      [BRIDGE_PROVIDER, profileFor(models, token, {onEvent})],
+    ]);
+    return new adapterClass(stockConfig(() => profiles));
+  }
+  const profile = profileFor(models, token, {
+    onEvent,
+    beforeSend(input) {
+      checkActive(signal);
+      assertAutoSelectionFresh(auto.expiresAt);
+      assertAutoInferenceOrigin(input, token.baseUrl);
+    },
+  });
+  const profiles = new Map([[BRIDGE_PROVIDER, profile]]);
+  return new adapterClass({
+    ...stockConfig(() => profiles),
+    async resolveApiKey() {
+      checkActive(signal);
+      return token.token;
+    },
+    prepareHeaders(_request, headers) {
+      checkActive(signal);
+      for (const [name, value] of Object.entries(
+        autoInferenceHeaders(auto.sessionToken),
+      )) {
+        headers.set(name, value);
+      }
+      return headers;
+    },
+  });
+}
+
+/**
+ * Runs each stock call on a private adapter built from the catalog and account
+ * captured when the call was prepared, so a later refresh affects only later
+ * calls and one attempt's billing cannot leak into another.
+ */
 export class StockCopilot {
   private adapterClass?: Promise<typeof PiAiAdapter>;
-  private adapter?: PiAiAdapter;
-  private snapshot: CatalogSnapshot | undefined;
-  private accountSignal: AbortSignal | undefined;
-  private profiles = new Map<string, ResolvedPiAiProviderProfile>();
-
-  private readonly clear = () => {
-    this.snapshot = undefined;
-    this.accountSignal = undefined;
-    this.profiles = new Map();
-  };
 
   async prepareCall(
     snapshot: CatalogSnapshot,
@@ -141,24 +220,16 @@ export class StockCopilot {
   ): Promise<PreparedAdapterCall> {
     const binding = accountBinding(token, signal);
     checkActive(binding);
-    const Adapter = await this.loadAdapter(binding);
-    checkActive(binding);
-    if (this.snapshot !== snapshot) {
-      const models = snapshot.models.filter(
+    const call: StockCall = {
+      adapterClass: await this.loadAdapter(binding),
+      token,
+      models: snapshot.models.filter(
         (model): model is SupportedCatalogModel =>
           model.supported && usesStockProtocol(model),
-      );
-      this.profiles = new Map([[BRIDGE_PROVIDER, profileFor(models, token)]]);
-      this.snapshot = snapshot;
-    }
-    if (this.accountSignal !== token.signal) {
-      this.accountSignal?.removeEventListener('abort', this.clear);
-      this.accountSignal = token.signal;
-      token.signal.addEventListener('abort', this.clear, {once: true});
-    }
-    this.adapter ??= new Adapter(stockConfig(() => this.profiles));
-    // The stock adapter captures the current map synchronously in prepareCall.
-    const prepared = await this.adapter.prepareCall(
+      ),
+    };
+    checkActive(binding);
+    const prepared = await stockAdapter(call, binding).prepareCall(
       BRIDGE_PROVIDER,
       model,
       binding,
@@ -166,7 +237,7 @@ export class StockCopilot {
     return {
       model: prepared.model,
       stream: (options) =>
-        this.stream(prepared, options, accountBinding(token, options.signal)),
+        this.attempt(call, options, accountBinding(token, options.signal)),
     };
   }
 
@@ -184,7 +255,7 @@ export class StockCopilot {
         'UNSUPPORTED_OPTION',
       );
     }
-    const Adapter = await this.loadAdapter(signal);
+    const adapterClass = await this.loadAdapter(signal);
     checkActive(signal);
     const {model, sessionToken, expiresAt} = await waitFor(
       selectAuto({...options, signal}, auto, token, false, tier),
@@ -197,36 +268,8 @@ export class StockCopilot {
         'MODEL_UNSUPPORTED',
       );
     }
-    const profile = profileFor([model], token, (input) => {
-      checkActive(signal);
-      assertAutoSelectionFresh(expiresAt);
-      assertAutoInferenceOrigin(input, token.baseUrl);
-    });
-    const profiles = new Map([[BRIDGE_PROVIDER, profile]]);
-    // Never put Auto's credential or headers in the shared concrete-model adapter.
-    const adapter = new Adapter({
-      ...stockConfig(() => profiles),
-      async resolveApiKey() {
-        checkActive(signal);
-        return token.token;
-      },
-      prepareHeaders(_request, headers) {
-        checkActive(signal);
-        for (const [name, value] of Object.entries(
-          autoInferenceHeaders(sessionToken),
-        )) {
-          headers.set(name, value);
-        }
-        return headers;
-      },
-    });
-    const prepared = await adapter.prepareCall(
-      BRIDGE_PROVIDER,
-      model.id,
-      signal,
-    );
-    yield* this.stream(
-      prepared,
+    yield* this.attempt(
+      {adapterClass, models: [model], token, auto: {sessionToken, expiresAt}},
       {
         ...options,
         provider: BRIDGE_PROVIDER,
@@ -251,13 +294,18 @@ export class StockCopilot {
     return waitFor(this.adapterClass, signal);
   }
 
-  private async *stream(
-    prepared: PreparedAdapterCall,
+  private async *attempt(
+    call: StockCall,
     options: GenerateOptions,
     signal: AbortSignal,
   ): AsyncIterable<StreamChunk> {
     checkActive(signal);
-    const iterator = prepared
+    // Some protocols send cumulative snapshots; keep the latest valid total.
+    let nanoAiu: number | undefined;
+    const adapter = stockAdapter(call, signal, (protocol, event) => {
+      nanoAiu = copilotNanoAiu(protocol, event) ?? nanoAiu;
+    });
+    const iterator = adapter
       .stream({...options, signal})
       [Symbol.asyncIterator]();
     let usage: Extract<StreamChunk, {type: 'usage'}> | undefined;
@@ -275,36 +323,18 @@ export class StockCopilot {
           usage = chunk;
           continue;
         }
+        if (chunk.type !== 'finish') {
+          yield chunk;
+          continue;
+        }
         // Stock reports token counts separately. Hold them until the terminal
         // result is ready, but never publish replay state after an abort.
-        if (
-          chunk.type === 'finish' &&
-          usage &&
-          chunk.reason.kind !== 'aborted'
-        ) {
+        if (usage && chunk.reason.kind !== 'aborted') {
           yield usage;
           checkActive(signal);
         }
-        // Upstream error bodies can contain secrets. Keep only owned diagnostics.
-        if (chunk.type === 'finish' && chunk.reason.kind === 'error') {
-          const {failure} = chunk.reason;
-          const safe = failureOf(failure.message, failure.status, false);
-          yield {
-            ...chunk,
-            reason: {
-              kind: 'error',
-              failure: {
-                ...safe,
-                code: safe.code === 'PI_AI_ERROR' ? failure.code : safe.code,
-              },
-            },
-          };
-        } else {
-          yield chunk;
-        }
-        if (chunk.type === 'finish') {
-          return;
-        }
+        yield finishChunk(chunk, nanoAiu);
+        return;
       }
     } finally {
       const closing = iterator.return?.();
@@ -316,6 +346,31 @@ export class StockCopilot {
       }
     }
   }
+}
+
+function finishChunk(
+  chunk: Extract<StreamChunk, {type: 'finish'}>,
+  nanoAiu: number | undefined,
+): StreamChunk {
+  if (chunk.reason.kind === 'error') {
+    // Upstream error bodies can contain secrets. Keep only owned diagnostics.
+    const {failure} = chunk.reason;
+    const safe = failureOf(failure.message, failure.status, false);
+    return {
+      ...chunk,
+      reason: {
+        kind: 'error',
+        failure: {
+          ...safe,
+          code: safe.code === 'PI_AI_ERROR' ? failure.code : safe.code,
+        },
+      },
+    };
+  }
+  // Only a settled response carries replay state, so only it records a charge.
+  return chunk.replayState === undefined
+    ? chunk
+    : {...chunk, replayState: withCopilotNanoAiu(chunk.replayState, nanoAiu)};
 }
 
 function stockConfig(

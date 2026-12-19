@@ -3,6 +3,7 @@ import {test, beforeEach, type TestContext} from 'node:test';
 import {mockHttp} from './helpers/http.ts';
 import {
   attributionHeaders,
+  createAssistantMessage,
   ReasoningEffortId,
   ToolCallId,
 } from '@deepseek-ai/dsh-llm';
@@ -13,6 +14,15 @@ import type {
 } from '@deepseek-ai/dsh-llm';
 import {BridgeAdapter} from '../src/host/harness/llmAdapter/bridge-adapter.ts';
 import {StockCopilot} from '../src/host/harness/llmAdapter/stock-copilot.ts';
+import {copilotReplayNanoAiu} from '../src/host/harness/llmAdapter/replay.ts';
+import {runCreditsProjection} from '../src/host/harness/run-credits.ts';
+import {
+  Session,
+  SessionId,
+  SessionLogOffset,
+  SessionSeq,
+  type SessionEvent,
+} from '@deepseek-ai/dsh-session';
 import type {AccessToken} from '../src/host/auth/access-token.ts';
 import {
   projectCatalog,
@@ -1062,6 +1072,170 @@ test('keeps Copilot-reported credits separate from token usage on all three stre
       /copilot|3250000000/,
     );
   }
+});
+
+function billedResponses(copilotUsage?: unknown) {
+  return responsesText('ok').map((event) =>
+    event.type === 'response.completed' && copilotUsage !== undefined
+      ? {...event, copilot_usage: copilotUsage}
+      : event,
+  );
+}
+
+/** Messages reports cumulative snapshots; the last one here is invalid. */
+function cumulativeMessages(...amounts: unknown[]) {
+  const events = anthropicText('ok');
+  const stop = events.findIndex(({type}) => type === 'message_delta');
+  return [
+    ...events.slice(0, stop),
+    ...amounts.map((amount) => ({
+      type: 'message_delta',
+      delta: {},
+      usage: {output_tokens: 4},
+      copilot_usage: {total_nano_aiu: amount},
+    })),
+    ...events.slice(stop),
+  ];
+}
+
+function reportedNanoAiu(chunks: readonly StreamChunk[]) {
+  const finish = chunks.at(-1);
+  assert.equal(finish?.type, 'finish');
+  return copilotReplayNanoAiu(finish.replayState);
+}
+
+/** The run-credits reading for a one-reply turn settled from these chunks. */
+function runCredits(chunks: readonly StreamChunk[]) {
+  const finish = chunks.at(-1);
+  assert.equal(finish?.type, 'finish');
+  const stamp = {seq: SessionSeq(0), time: 1};
+  const message = createAssistantMessage({
+    content: [{type: 'text', text: 'ok'}],
+    source: {
+      provider: 'copilot-bridge',
+      model: 'any',
+      replayState: finish.replayState,
+    },
+  });
+  const events: SessionEvent[] = [
+    {...stamp, type: 'turn/start', data: {turn: 1}},
+    {
+      ...stamp,
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      data: {turn: 1, step: 1, message, stream: []},
+    },
+    {...stamp, type: 'turn/end', data: {turn: 1, reason: {kind: 'completed'}}},
+  ];
+  const {init, apply} = runCreditsProjection;
+  const {header} = Session.create(SessionId('credits'));
+  return events.reduce(
+    (state, event, index) => apply(state, {...event, seq: SessionSeq(index)}),
+    init(header, SessionLogOffset(0)),
+  ).readings.sessionTotal;
+}
+
+test('stock route reads credits from raw Copilot events, matching the current route', async (t) => {
+  const scripts = [
+    {name: 'missing', model: 'mai-code-2', events: billedResponses()},
+    {
+      name: 'zero',
+      model: 'mai-code-2',
+      events: billedResponses({total_nano_aiu: 0}),
+      expected: 0,
+    },
+    {
+      name: 'invalid',
+      model: 'mai-code-2',
+      events: billedResponses({total_nano_aiu: '80'}),
+    },
+    {
+      name: 'cumulative',
+      model: 'claude-sonnet-5',
+      events: cumulativeMessages(500, 900, -1, 1.5),
+      expected: 900,
+    },
+  ];
+  fakeFetch(t, ...scripts.flatMap(({events}) => [sse(events), sse(events)]));
+  const currentRoute = adapter().instance;
+  const stockRoute = adapter({stock: new StockCopilot()}).instance;
+  for (const {name, model, expected} of scripts) {
+    const current = await collect(currentRoute.stream(request(model)));
+    const stock = await collect(stockRoute.stream(request(model)));
+    assert.deepEqual(finishOf(stock), {kind: 'stop'}, name);
+    assert.partialDeepStrictEqual(
+      stock.at(-1),
+      {replayState: {response: {kind: 'pi-ai'}}},
+      name,
+    );
+    assert.equal(reportedNanoAiu(stock), expected, name);
+    assert.deepEqual(runCredits(stock), runCredits(current), name);
+    // Token counts arrive, but they are not billing evidence.
+    const usage = stock.find(({type}) => type === 'usage');
+    assert.ok(usage, name);
+    assert.doesNotMatch(JSON.stringify(usage), /copilot/, name);
+  }
+});
+
+test('stock route keeps credits per attempt and charges nothing after a failure', async (t) => {
+  const cut = cumulativeMessages(500).filter(
+    ({type}) => type !== 'message_stop',
+  );
+  fakeFetch(
+    t,
+    sse(billedResponses({total_nano_aiu: 111})),
+    sse(billedResponses({total_nano_aiu: 222})),
+    sse(cut),
+    sse(cumulativeMessages(500)),
+  );
+  const {instance} = adapter({stock: new StockCopilot()});
+  const prepared = await instance.prepareCall('copilot-bridge', 'mai-code-2');
+  const charges = await Promise.all(
+    [0, 1].map(async () =>
+      reportedNanoAiu(await collect(prepared.stream(request('mai-code-2')))),
+    ),
+  );
+  assert.deepEqual(charges.toSorted(), [111, 222]);
+  // Credits arrive before the stream is cut or the caller aborts.
+  const failed = await collect(instance.stream(request('claude-sonnet-5')));
+  assert.equal(failed.at(-1)?.type, 'finish');
+  assert.equal(finishOf(failed).kind, 'error');
+  assert.equal(reportedNanoAiu(failed), undefined);
+  const caller = new AbortController();
+  const chunks: StreamChunk[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const chunk of instance.stream(
+        request('claude-sonnet-5', {signal: caller.signal}),
+      )) {
+        chunks.push(chunk);
+        if (chunk.type === 'usage') {
+          caller.abort();
+        }
+      }
+    },
+    {code: 'ABORTED'},
+  );
+  assert.equal(
+    chunks.some(({type}) => type === 'finish'),
+    false,
+  );
+});
+
+test('stock Auto reads credits for the selected model', async (t) => {
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+  });
+  fakeFetch(
+    t,
+    () => autoSelection('router-session'),
+    sse(billedResponses({total_nano_aiu: 42})),
+  );
+  assert.equal(
+    reportedNanoAiu(await collect(instance.stream(request('auto')))),
+    42,
+  );
 });
 
 test('mai-code-2 streams over the Responses endpoint with Copilot auth, attribution and exact model ID', async (t) => {

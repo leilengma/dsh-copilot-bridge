@@ -7,10 +7,20 @@ export function copilotReplay(
   nanoAiu: number | undefined,
 ): ReplayEnvelope {
   // Preserve the assistant message shape so older bridge versions can still replay it.
-  return {
-    response:
-      nanoAiu === undefined ? message : {...message, copilotNanoAiu: nanoAiu},
-  };
+  return withCopilotNanoAiu({response: message}, nanoAiu);
+}
+
+/** Record the bridge's credit reading beside a stock adapter's own replay state. */
+export function withCopilotNanoAiu(
+  state: ReplayEnvelope,
+  nanoAiu: number | undefined,
+): ReplayEnvelope {
+  const {response} = state;
+  return nanoAiu === undefined ||
+    typeof response !== 'object' ||
+    response === null
+    ? state
+    : {...state, response: {...response, copilotNanoAiu: nanoAiu}};
 }
 
 function replayResponse(state: unknown): unknown {
