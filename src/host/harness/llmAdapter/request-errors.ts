@@ -1,6 +1,13 @@
 import {LlmError} from '@deepseek-ai/dsh-llm';
 import {type LlmFailure} from '@deepseek-ai/dsh-llm';
-import {AccessTokenError} from '../../auth/access-token.ts';
+import {
+  type AccessToken,
+  AccessTokenError,
+  type AccessTokenManager,
+} from '../../auth/access-token.ts';
+
+/** The token operations a call needs: read the current one, drop a rejected one. */
+export type CallTokens = Pick<AccessTokenManager, 'current' | 'invalidate'>;
 
 export function aborted() {
   return new LlmError('Copilot request aborted by caller', 'ABORTED');
@@ -47,6 +54,42 @@ export function tokenError(error: unknown): LlmError {
       : new LlmError(error.message, 'AUTH', {cause: error});
   }
   return new LlmError('Copilot access token is unavailable', 'AUTH');
+}
+
+/**
+ * Replaces a token that upstream rejected with a 401. The replacement must
+ * belong to the same account and, when `pinEndpoint` is set (Auto, whose
+ * selection is bound to one API host), the same endpoint.
+ */
+export async function refreshAccessToken(
+  tokens: CallTokens,
+  rejected: AccessToken,
+  signal: AbortSignal | undefined,
+  {pinEndpoint}: {pinEndpoint: boolean},
+): Promise<AccessToken> {
+  tokens.invalidate(rejected);
+  let next: AccessToken;
+  try {
+    next = await waitFor(tokens.current(signal), signal);
+  } catch (error) {
+    if (signal?.aborted) {
+      throw aborted();
+    }
+    throw tokenError(error);
+  }
+  if (signal?.aborted) {
+    throw aborted();
+  }
+  if (
+    next.accountGeneration !== rejected.accountGeneration ||
+    (pinEndpoint && next.baseUrl !== rejected.baseUrl)
+  ) {
+    throw new LlmError(
+      'Copilot account or API endpoint changed; retry the request',
+      'AUTH',
+    );
+  }
+  return next;
 }
 
 /** Only owned diagnostics cross the boundary; raw provider text is classification evidence, never output. */

@@ -1321,7 +1321,7 @@ test('stock candidate dispatches both protocols and freezes the prepared model a
   assert.equal(h.requests.length, before);
 });
 
-test('stock candidate does not retry a rejected credential or disclose upstream error text', async (t) => {
+test('stock candidate refreshes a rejected credential once and does not disclose upstream error text', async (t) => {
   const h = host(t, {experimentalStockAdapter: true});
   await h.picker();
   const prepared = await h.runtime.prepareCall({
@@ -1329,9 +1329,13 @@ test('stock candidate does not retry a rejected credential or disclose upstream 
     model: 'gpt-6',
   });
   const before = h.requests.length;
-  h.infer(async () =>
+  h.infer(async (init) =>
     Response.json(
-      {error: {message: 'rejected Bearer fixture-access-1'}},
+      {
+        error: {
+          message: `rejected ${new Headers(init?.headers).get('authorization')}`,
+        },
+      },
       {status: 401},
     ),
   );
@@ -1341,11 +1345,16 @@ test('stock candidate does not retry a rejected credential or disclose upstream 
       messages: [{role: 'user', content: [{type: 'text', text: 'Hello'}]}],
     }),
   );
-  assert.equal(h.requests.length - before, 1);
+  const sent = h.requests.slice(before).map(({url}) => new URL(url).pathname);
+  assert.deepEqual(
+    sent.filter((path) => path === '/responses'),
+    ['/responses', '/responses'],
+  );
+  assert.equal(sent.filter((path) => path.endsWith('/v2/token')).length, 1);
   const finish = chunks.find((chunk) => chunk.type === 'finish');
   assert.equal(finish?.reason.kind, 'error');
   assert.equal(finish.reason.failure.code, 'AUTH');
-  assert.doesNotMatch(JSON.stringify(chunks), /fixture-access-1/);
+  assert.doesNotMatch(JSON.stringify(chunks), /fixture-access-/);
 });
 
 for (const phase of [

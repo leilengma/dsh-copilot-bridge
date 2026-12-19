@@ -18,10 +18,7 @@ import {
   type PreparedAdapterCall,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm';
-import {
-  type AccessToken,
-  type AccessTokenManager,
-} from '../../auth/access-token.ts';
+import {type AccessToken} from '../../auth/access-token.ts';
 import {
   selectableCatalog,
   type CatalogSnapshot,
@@ -34,7 +31,12 @@ import {
   resolvedInfo,
 } from './model-mapping.ts';
 import {type ImageLoader} from './transcript.ts';
-import {aborted, waitFor, tokenError} from './request-errors.ts';
+import {
+  aborted,
+  type CallTokens,
+  tokenError,
+  waitFor,
+} from './request-errors.ts';
 import {type BoundCall, streamCall} from './stream-call.ts';
 import {type StockCopilot, usesStockProtocol} from './stock-copilot.ts';
 
@@ -44,12 +46,12 @@ const BRIDGE_PROVIDER_NAME = 'GitHub Copilot Bridge';
 /** Expose the live model catalog and stream its requests through pi-ai. */
 export class BridgeAdapter extends LlmAdapter {
   private readonly catalog: Pick<LiveCatalog, 'ready'>;
-  private readonly tokens: Pick<AccessTokenManager, 'current' | 'invalidate'>;
+  private readonly tokens: CallTokens;
   private readonly options;
 
   constructor(
     catalog: Pick<LiveCatalog, 'ready'>,
-    tokens: Pick<AccessTokenManager, 'current' | 'invalidate'>,
+    tokens: CallTokens,
     options: {
       /** Exact, case-sensitive hidden model IDs (advisory: hidden models still resolve). */
       readonly hidden?: () => readonly string[];
@@ -145,13 +147,20 @@ export class BridgeAdapter extends LlmAdapter {
             stock.streamAuto(
               definition,
               token,
+              this.tokens,
               options,
               this.options.autoTier?.(),
             ),
         };
       }
       if (usesStockProtocol(definition)) {
-        return stock.prepareCall(selected.snapshot, token, model, signal);
+        return stock.prepareCall(
+          selected.snapshot,
+          token,
+          this.tokens,
+          model,
+          signal,
+        );
       }
     }
     const bound: BoundCall = {model: definition, token};

@@ -244,6 +244,7 @@ async function withLoop(
     wireModel = agentModel,
     endpoint = '/responses',
     switchRoute = false,
+    beforeSelection,
   } = {},
 ) {
   const originalFetch = globalThis.fetch;
@@ -263,7 +264,7 @@ async function withLoop(
       violations.push(error.message);
       throw error;
     }
-    return upstreams[slot](signal);
+    return upstreams[slot](signal, fixture);
   }
   // Both bridge routes run the built plugin; the candidate opts into the stock route.
   const fixture =
@@ -280,6 +281,7 @@ async function withLoop(
               `${copilotApi}/auto`,
               async (init) => {
                 selections.push(JSON.parse(init.body).prompt);
+                await beforeSelection?.(fixture);
                 return Response.json({
                   selected_model: {id: wireModel},
                   session_token: 'fixture-auto-session',
@@ -364,7 +366,7 @@ async function withLoop(
         if (switchRoute) {
           agent.model.select(agentOptions);
         }
-        await check({agent, ctx, requests, executions, selections});
+        await check({agent, ctx, requests, executions, selections, fixture});
       } finally {
         await dispose();
       }
@@ -853,45 +855,46 @@ if (!phase)
     },
   );
 
-if (!phase)
+// Sends a partial tool call, then calls `onStall` each time more is wanted.
+function stalledStream(signal, upstream, onStall) {
+  let sent = false;
+  const stream = new ReadableStream(
+    {
+      start(controller) {
+        signal.addEventListener(
+          'abort',
+          () => {
+            upstream.aborted = true;
+            controller.error(signal.reason);
+          },
+          {once: true},
+        );
+      },
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(encode(partialTool));
+        } else {
+          onStall(controller);
+        }
+      },
+    },
+    {highWaterMark: 0},
+  );
+  return new Response(stream, {
+    headers: {'content-type': 'text/event-stream'},
+  });
+}
+
+for (const route of phase ? [] : ['stock', 'candidate'])
   test(
-    'stock Responses forwards in-flight cancellation to fetch without retry',
+    `${route} Responses forwards in-flight cancellation to fetch without retry`,
     {timeout: 10000},
     async () => {
       const waitingForMore = Promise.withResolvers();
-      let fetchAborted = false;
+      const upstream = {aborted: false};
       await withLoop(
-        [
-          (signal) => {
-            let sent = false;
-            const stream = new ReadableStream(
-              {
-                start(controller) {
-                  signal.addEventListener(
-                    'abort',
-                    () => {
-                      fetchAborted = true;
-                      controller.error(signal.reason);
-                    },
-                    {once: true},
-                  );
-                },
-                pull(controller) {
-                  if (!sent) {
-                    sent = true;
-                    controller.enqueue(encode(partialTool));
-                  } else {
-                    waitingForMore.resolve();
-                  }
-                },
-              },
-              {highWaterMark: 0},
-            );
-            return new Response(stream, {
-              headers: {'content-type': 'text/event-stream'},
-            });
-          },
-        ],
+        [(signal) => stalledStream(signal, upstream, waitingForMore.resolve)],
         async ({agent, requests, executions}) => {
           send(agent);
           const idle = agent.whenIdle();
@@ -905,7 +908,7 @@ if (!phase)
           ]);
           agent.cancel({kind: 'user'});
           await idle;
-          assert.equal(fetchAborted, true);
+          assert.equal(upstream.aborted, true);
           assert.equal(requests.length, 1);
           assert.deepEqual(turnReason(agent), {
             kind: 'aborted',
@@ -913,6 +916,168 @@ if (!phase)
           });
           assertUncommitted(agent, executions);
         },
+        {implementation: route},
       );
     },
   );
+
+// Failure injection on the candidate route (#32). Attempts are counted by
+// owner: Responses POSTs, Auto selections, and token exchanges, the bridge's
+// only refresh mechanism.
+const unauthorized = () =>
+  Response.json({error: {message: 'Unauthorized'}}, {status: 401});
+const exchanges = (fixture) =>
+  fixture.requests.filter((url) => url.endsWith('/copilot_internal/v2/token'))
+    .length;
+const logout = (fixture) => fixture.request('logout', {});
+
+// A logout aborts the attempt through the account signal (#25).
+function assertAborted(reason) {
+  assert.equal(reason?.kind, 'error', JSON.stringify(reason));
+  assert.equal(reason.error.code, 'ABORTED', JSON.stringify(reason));
+}
+
+function assertNoCharge(ctx, agent) {
+  const {values} = ctx.sessionProjections.snapshot(agent.session, [
+    CREDITS_KEY,
+  ]);
+  assert.ok(!(values[CREDITS_KEY]?.sessionTotal?.nanoAiu > 0));
+}
+
+if (!phase) {
+  test(
+    'candidate refreshes once after a pre-output 401 and completes the turn',
+    {timeout: 10000},
+    () =>
+      withLoop(
+        [unauthorized, () => sse(responseEvents([answer]))],
+        async ({agent, requests, executions, fixture}) => {
+          const before = exchanges(fixture);
+          send(agent);
+          await agent.whenIdle();
+          const reason = turnReason(agent);
+          assert.equal(reason?.kind, 'completed', JSON.stringify(reason));
+          assert.equal(requests.length, 2);
+          assert.equal(exchanges(fixture) - before, 1);
+          assert.deepEqual(executions, []);
+        },
+        candidate,
+      ),
+  );
+
+  test(
+    'candidate ends a second pre-output 401 without another refresh',
+    {timeout: 10000},
+    () =>
+      withLoop(
+        [unauthorized, unauthorized],
+        async ({agent, ctx, requests, executions, fixture}) => {
+          const before = exchanges(fixture);
+          send(agent);
+          await agent.whenIdle();
+          const reason = turnReason(agent);
+          assert.equal(reason?.kind, 'error');
+          assert.equal(reason.error.code, 'AUTH');
+          assert.equal(requests.length, 2);
+          assert.equal(exchanges(fixture) - before, 1);
+          assertUncommitted(agent, executions);
+          assertNoCharge(ctx, agent);
+        },
+        candidate,
+      ),
+  );
+
+  test(
+    'candidate rejects an EOF after a partial tool call without replay',
+    {timeout: 10000},
+    () =>
+      withLoop(
+        [() => sse(partialTool)],
+        async ({agent, ctx, requests, executions, fixture}) => {
+          const before = exchanges(fixture);
+          send(agent);
+          await agent.whenIdle();
+          assert.equal(turnReason(agent)?.kind, 'error');
+          assert.equal(requests.length, 1);
+          assert.equal(exchanges(fixture), before);
+          assertUncommitted(agent, executions);
+          assertNoCharge(ctx, agent);
+        },
+        candidate,
+      ),
+  );
+
+  test(
+    'candidate Auto sends nothing after a logout before selection',
+    {timeout: 10000},
+    () =>
+      withLoop(
+        [],
+        async ({agent, ctx, requests, executions, selections, fixture}) => {
+          await logout(fixture);
+          send(agent);
+          await agent.whenIdle();
+          assert.equal(turnReason(agent)?.kind, 'error');
+          assert.equal(selections.length, 0);
+          assert.equal(requests.length, 0);
+          assertUncommitted(agent, executions);
+          assertNoCharge(ctx, agent);
+        },
+        {...candidate, ...auto},
+      ),
+  );
+
+  test(
+    'candidate Auto does not send after a logout while selection is answered',
+    {timeout: 10000},
+    () =>
+      withLoop(
+        [],
+        async ({agent, ctx, requests, executions, selections}) => {
+          send(agent);
+          await agent.whenIdle();
+          assertAborted(turnReason(agent));
+          assert.equal(selections.length, 1);
+          assert.equal(requests.length, 0);
+          assertUncommitted(agent, executions);
+          assertNoCharge(ctx, agent);
+        },
+        {...candidate, ...auto, beforeSelection: logout},
+      ),
+  );
+
+  test(
+    'candidate aborts the stream and publishes no charge on a mid-stream logout',
+    {timeout: 10000},
+    async () => {
+      const upstream = {aborted: false};
+      await withLoop(
+        [
+          (signal, fixture) =>
+            stalledStream(signal, upstream, async (controller) => {
+              await logout(fixture);
+              // A completion with a charge, should the logout not stop the read.
+              try {
+                controller.enqueue(encode(responseEvents([]).slice(-1)));
+                controller.close();
+              } catch {
+                // The account signal already errored the stream.
+              }
+            }),
+        ],
+        async ({agent, ctx, requests, executions, fixture}) => {
+          const before = exchanges(fixture);
+          send(agent);
+          await agent.whenIdle();
+          assertAborted(turnReason(agent));
+          assert.equal(upstream.aborted, true);
+          assert.equal(requests.length, 1);
+          assert.equal(exchanges(fixture), before);
+          assertUncommitted(agent, executions);
+          assertNoCharge(ctx, agent);
+        },
+        candidate,
+      );
+    },
+  );
+}

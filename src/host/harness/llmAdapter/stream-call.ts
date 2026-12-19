@@ -2,10 +2,7 @@ import {attributionHeaders, LlmError} from '@deepseek-ai/dsh-llm';
 import {type GenerateOptions, type StreamChunk} from '@deepseek-ai/dsh-llm';
 import type {CopilotAutoTier} from '../../../shared/contract.ts';
 import {type TranscriptContext} from '@earendil-works/pi-ai';
-import {
-  type AccessToken,
-  type AccessTokenManager,
-} from '../../auth/access-token.ts';
+import {type AccessToken} from '../../auth/access-token.ts';
 import {type SupportedCatalogModel} from '../../copilot/live-catalog.ts';
 import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
 import {
@@ -17,10 +14,11 @@ import {type ImageLoader, toContext} from './transcript.ts';
 import {ChunkMapper} from './chunk-mapper.ts';
 import {
   aborted,
+  type CallTokens,
   waitFor,
-  tokenError,
   failureOf,
   isUnauthorized,
+  refreshAccessToken,
 } from './request-errors.ts';
 import {PROTOCOL_TRANSPORTS} from './protocol-transports.ts';
 import {
@@ -39,7 +37,7 @@ export interface BoundCall {
 export async function* streamCall(
   options: GenerateOptions,
   bound: BoundCall,
-  tokens: Pick<AccessTokenManager, 'current' | 'invalidate'>,
+  tokens: CallTokens,
   loadImage: ImageLoader | undefined,
   autoTier: CopilotAutoTier | undefined,
 ): AsyncGenerator<StreamChunk> {
@@ -65,24 +63,9 @@ export async function* streamCall(
     | {model: SupportedCatalogModel; context: TranscriptContext}
     | undefined;
   const refresh = async () => {
-    tokens.invalidate(token);
-    try {
-      token = await tokens.current(options.signal);
-    } catch (error) {
-      if (options.signal?.aborted) {
-        throw aborted();
-      }
-      throw tokenError(error);
-    }
-    if (
-      token.accountGeneration !== bound.token.accountGeneration ||
-      (auto && token.baseUrl !== bound.token.baseUrl)
-    ) {
-      throw new LlmError(
-        'Copilot account or API endpoint changed; retry the request',
-        'AUTH',
-      );
-    }
+    token = await refreshAccessToken(tokens, token, options.signal, {
+      pinEndpoint: auto !== undefined,
+    });
   };
   for (let attempt = 0; ; attempt++) {
     let model: SupportedCatalogModel;

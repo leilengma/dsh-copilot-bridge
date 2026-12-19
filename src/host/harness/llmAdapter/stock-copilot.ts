@@ -41,7 +41,14 @@ import {copilotNanoAiu} from '../../copilot/copilot-billing.ts';
 import {COPILOT_WIRE_PROVIDER, projectHistory} from './history-projection.ts';
 import {piModel, type SelectableModel} from './model-mapping.ts';
 import {withCopilotNanoAiu} from './replay.ts';
-import {aborted, failureOf, waitFor} from './request-errors.ts';
+import {
+  aborted,
+  failureOf,
+  isUnauthorized,
+  type CallTokens,
+  refreshAccessToken,
+  waitFor,
+} from './request-errors.ts';
 
 export function usesStockProtocol(model: SelectableModel): boolean {
   return (
@@ -52,6 +59,11 @@ export function usesStockProtocol(model: SelectableModel): boolean {
 
 type BeforeSend = (input: Parameters<typeof globalThis.fetch>[0]) => void;
 type StockAdapterOptions = ConstructorParameters<typeof PiAiAdapter>[0];
+/**
+ * One send. A refreshable attempt ends `unauthorized`, without yielding its
+ * error, when it meets a 401 before any chunk.
+ */
+type Attempt = AsyncGenerator<StreamChunk, 'done' | 'unauthorized'>;
 type StockProtocol = Extract<
   CatalogProtocol,
   'openai-responses' | 'anthropic-messages'
@@ -59,6 +71,8 @@ type StockProtocol = Extract<
 
 interface WireHooks {
   readonly beforeSend?: BeforeSend;
+  /** Sees each upstream HTTP status, so the bridge can recognize a 401. */
+  readonly onResponse?: ((status: number) => void) | undefined;
   /** Sees each parsed upstream event before Pi normalizes it. */
   readonly onEvent?:
     | ((protocol: StockProtocol, event: unknown) => void)
@@ -69,11 +83,16 @@ interface WireHooks {
 function copilotWire(
   protocol: StockProtocol,
   api: ProviderStreams,
-  {beforeSend, onEvent}: WireHooks,
+  {beforeSend, onResponse, onEvent}: WireHooks,
 ): ProviderStreams {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     beforeSend?.(input);
-    return globalThis.fetch(input, {...init, redirect: 'error'});
+    const response = await globalThis.fetch(input, {
+      ...init,
+      redirect: 'error',
+    });
+    onResponse?.(response.status);
+    return response;
   };
   const wire = <O extends StreamOptions>(options: O | undefined) => ({
     ...options,
@@ -170,16 +189,16 @@ interface StockCall {
 function stockAdapter(
   {adapterClass, models, token, auto}: StockCall,
   signal: AbortSignal,
-  onEvent?: WireHooks['onEvent'],
+  observe: Pick<WireHooks, 'onEvent' | 'onResponse'> = {},
 ): PiAiAdapter {
   if (auto === undefined) {
     const profiles = new Map([
-      [BRIDGE_PROVIDER, profileFor(models, token, {onEvent})],
+      [BRIDGE_PROVIDER, profileFor(models, token, observe)],
     ]);
     return new adapterClass(stockConfig(() => profiles));
   }
   const profile = profileFor(models, token, {
-    onEvent,
+    ...observe,
     beforeSend(input) {
       checkActive(signal);
       assertAutoSelectionFresh(auto.expiresAt);
@@ -216,6 +235,7 @@ export class StockCopilot {
   async prepareCall(
     snapshot: CatalogSnapshot,
     token: AccessToken,
+    tokens: CallTokens,
     model: string,
     signal?: AbortSignal,
   ): Promise<PreparedAdapterCall> {
@@ -237,14 +257,29 @@ export class StockCopilot {
     );
     return {
       model: prepared.model,
-      stream: (options) =>
-        this.attempt(call, options, accountBinding(token, options.signal)),
+      stream: (options) => {
+        const attemptSignal = accountBinding(token, options.signal);
+        return refreshOnce(
+          tokens,
+          token,
+          attemptSignal,
+          {pinEndpoint: false},
+          (current, refreshable) =>
+            this.attempt(
+              {...call, token: current},
+              options,
+              attemptSignal,
+              refreshable,
+            ),
+        );
+      },
     };
   }
 
   async *streamAuto(
     auto: AutoCatalogModel,
     token: AccessToken,
+    tokens: CallTokens,
     options: GenerateOptions,
     tier: CopilotAutoTier | undefined,
   ): AsyncIterable<StreamChunk> {
@@ -257,11 +292,58 @@ export class StockCopilot {
       );
     }
     const adapterClass = await this.loadAdapter(signal);
-    checkActive(signal);
-    const {model, sessionToken, expiresAt} = await waitFor(
-      selectAuto({...options, signal}, auto, token, false, tier),
+    // A refresh repeats the whole attempt, selection included, never only a part.
+    yield* refreshOnce(
+      tokens,
+      token,
       signal,
+      {pinEndpoint: true},
+      (current, refreshable) =>
+        this.autoAttempt(
+          {adapterClass, auto, token: current, tier},
+          options,
+          signal,
+          refreshable,
+        ),
     );
+  }
+
+  private async *autoAttempt(
+    {
+      adapterClass,
+      auto,
+      token,
+      tier,
+    }: {
+      adapterClass: typeof PiAiAdapter;
+      auto: AutoCatalogModel;
+      token: AccessToken;
+      tier: CopilotAutoTier | undefined;
+    },
+    options: GenerateOptions,
+    signal: AbortSignal,
+    refreshable: boolean,
+  ): Attempt {
+    checkActive(signal);
+    let selection;
+    try {
+      selection = await waitFor(
+        selectAuto({...options, signal}, auto, token, false, tier),
+        signal,
+      );
+    } catch (error) {
+      // Selection reports only an HTTP 401 as AUTH.
+      if (
+        refreshable &&
+        !signal.aborted &&
+        error instanceof LlmError &&
+        error.code === 'AUTH'
+      ) {
+        return 'unauthorized';
+      }
+      throw error;
+    }
+    const {model, sessionToken, expiresAt} = selection;
     checkActive(signal);
     if (!usesStockProtocol(model)) {
       throw new LlmError(
@@ -269,7 +351,7 @@ export class StockCopilot {
         'MODEL_UNSUPPORTED',
       );
     }
-    yield* this.attempt(
+    return yield* this.attempt(
       {adapterClass, models: [model], token, auto: {sessionToken, expiresAt}},
       {
         ...options,
@@ -278,6 +360,7 @@ export class StockCopilot {
         maxTokens: autoMaxTokens(auto, model, options.maxTokens),
       },
       signal,
+      refreshable,
     );
   }
 
@@ -295,16 +378,25 @@ export class StockCopilot {
     return waitFor(this.adapterClass, signal);
   }
 
+  /** One send on a private adapter. */
   private async *attempt(
     call: StockCall,
     options: GenerateOptions,
     signal: AbortSignal,
-  ): AsyncIterable<StreamChunk> {
+    refreshable: boolean,
+  ): Attempt {
     checkActive(signal);
     // Some protocols send cumulative snapshots; keep the latest valid total.
     let nanoAiu: number | undefined;
-    const adapter = stockAdapter(call, signal, (protocol, event) => {
-      nanoAiu = copilotNanoAiu(protocol, event) ?? nanoAiu;
+    let status: number | undefined;
+    let emitted = false;
+    const adapter = stockAdapter(call, signal, {
+      onEvent(protocol, event) {
+        nanoAiu = copilotNanoAiu(protocol, event) ?? nanoAiu;
+      },
+      onResponse(value) {
+        status = value;
+      },
     });
     const iterator = adapter
       .stream({...options, messages: projectHistory(options.messages), signal})
@@ -317,7 +409,7 @@ export class StockCopilot {
         const result = await waitFor(iterator.next(), signal);
         checkActive(signal);
         if (result.done) {
-          return;
+          return 'done';
         }
         const chunk = result.value;
         if (chunk.type === 'usage') {
@@ -325,8 +417,17 @@ export class StockCopilot {
           continue;
         }
         if (chunk.type !== 'finish') {
+          emitted = true;
           yield chunk;
           continue;
+        }
+        if (
+          refreshable &&
+          !emitted &&
+          chunk.reason.kind === 'error' &&
+          isUnauthorized(status, chunk.reason.failure.message)
+        ) {
+          return 'unauthorized';
         }
         // Stock reports token counts separately. Hold them until the terminal
         // result is ready, but never publish replay state after an abort.
@@ -335,7 +436,7 @@ export class StockCopilot {
           checkActive(signal);
         }
         yield finishChunk(chunk, nanoAiu);
-        return;
+        return 'done';
       }
     } finally {
       const closing = iterator.return?.();
@@ -347,6 +448,25 @@ export class StockCopilot {
       }
     }
   }
+}
+
+/**
+ * Runs an attempt and, after a 401 before its first chunk, refreshes the token
+ * once and runs it again. Pi itself never retries; output, cancellation and a
+ * changed account are never resent.
+ */
+async function* refreshOnce(
+  tokens: CallTokens,
+  token: AccessToken,
+  signal: AbortSignal,
+  refresh: {pinEndpoint: boolean},
+  attempt: (token: AccessToken, refreshable: boolean) => Attempt,
+): AsyncGenerator<StreamChunk> {
+  if ((yield* attempt(token, true)) === 'done') {
+    return;
+  }
+  const next = await refreshAccessToken(tokens, token, signal, refresh);
+  yield* attempt(next, false);
 }
 
 function finishChunk(

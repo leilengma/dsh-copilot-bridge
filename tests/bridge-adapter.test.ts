@@ -295,33 +295,92 @@ test('stock Auto does not publish successful replay if the account aborts after 
   );
 });
 
-test('stock Auto does not reselect after a 401 from selection or inference', async (t) => {
-  const {instance, tokens} = adapter({
-    catalog: {ready: async () => autoSnapshot},
+test('stock Auto refreshes once after a pre-output 401 and repeats the whole attempt', async (t) => {
+  const tokens = fakeTokens(token(1));
+  let current = 1;
+  const {instance} = adapter({
+    // A refresh moves the token generation; the next preparation must match it.
+    catalog: {ready: async () => ({...autoSnapshot, generation: current})},
     stock: new StockCopilot(),
+    tokens: {
+      current: async () => {
+        const next = await tokens.tokens.current();
+        current = next.generation;
+        return next;
+      },
+      invalidate: tokens.tokens.invalidate,
+    },
   });
   const http = fakeFetch(
     t,
+    // A 401 from selection: refresh, then select and send with the new token.
     httpError(401, 'private selection detail'),
-    () => autoSelection('single-session'),
+    () => autoSelection('second-session'),
+    sse(responsesText('ok')),
+    // A 401 from inference: refresh once; a second 401 is terminal.
+    () => autoSelection('third-session'),
+    httpError(401, 'private inference detail'),
+    () => autoSelection('fourth-session'),
     httpError(401, 'private inference detail'),
   );
-  await assert.rejects(collect(instance.stream(request('auto'))), {
-    code: 'AUTH',
+  assert.deepEqual(finishOf(await collect(instance.stream(request('auto')))), {
+    kind: 'stop',
   });
   const chunks = await collect(instance.stream(request('auto')));
   const finish = finishOf(chunks);
   assert.equal(finish.kind, 'error');
   assert.equal(finish.failure.code, 'AUTH');
+  assert.deepEqual(
+    chunks.map(({type}) => type),
+    ['usage', 'finish'],
+  );
   assert.doesNotMatch(
     JSON.stringify(chunks),
-    /private inference detail|single-session/,
+    /private inference detail|-session/,
   );
-  assert.deepEqual(tokens.invalidated, []);
+  assert.deepEqual(tokens.invalidated, [1, 2]);
   assert.deepEqual(
-    http.requests.map(({url}) => new URL(url).pathname),
-    ['/auto', '/auto', '/responses'],
+    http.requests.map(({url, headers}) => [
+      new URL(url).pathname,
+      headers.get('authorization'),
+      headers.get('copilot-session-token'),
+    ]),
+    [
+      ['/auto', 'Bearer tok-1', null],
+      ['/auto', 'Bearer tok-2', null],
+      ['/responses', 'Bearer tok-2', 'second-session'],
+      ['/auto', 'Bearer tok-2', null],
+      ['/responses', 'Bearer tok-2', 'third-session'],
+      ['/auto', 'Bearer tok-3', null],
+      ['/responses', 'Bearer tok-3', 'fourth-session'],
+    ],
   );
+});
+
+test('stock Auto does not refresh onto another endpoint or account', async (t) => {
+  for (const next of [
+    token(2, 'https://api.business.githubcopilot.com'),
+    token(2, BASE, 2),
+  ]) {
+    const tokens = fakeTokens(token(1));
+    const {instance} = adapter({
+      catalog: {ready: async () => autoSnapshot},
+      stock: new StockCopilot(),
+      tokens: {
+        current: tokens.tokens.current,
+        invalidate(stale) {
+          tokens.tokens.invalidate(stale);
+          tokens.set(next);
+        },
+      },
+    });
+    const http = fakeFetch(t, httpError(401, 'expired'));
+    await assert.rejects(collect(instance.stream(request('auto'))), {
+      code: 'AUTH',
+    });
+    assert.deepEqual(tokens.invalidated, [1]);
+    assert.equal(http.requests.length, 1);
+  }
 });
 
 test('stock Auto does not send inference when a validated selection expires', async (t) => {
@@ -2463,6 +2522,222 @@ test('401 retry never sends a prepared conversation using a different account', 
   await assert.rejects(collect(instance.stream(request('mai-code-2'))), {
     code: 'AUTH',
   });
+  assert.equal(http.requests.length, 1);
+});
+
+function stockRoute(tokens?: ConstructorParameters<typeof BridgeAdapter>[1]) {
+  return adapter({stock: new StockCopilot(), ...(tokens ? {tokens} : {})});
+}
+
+test('stock route refreshes once after a 401 before the first chunk and resends with the new token', async (t) => {
+  const http = fakeFetch(
+    t,
+    httpError(401, 'token expired'),
+    sse(responsesText('ok')),
+  );
+  const {instance, tokens} = stockRoute();
+  const chunks = await collect(instance.stream(request('mai-code-2')));
+  assert.deepEqual(finishOf(chunks), {kind: 'stop'});
+  assert.deepEqual(tokens.invalidated, [1]);
+  assert.deepEqual(
+    http.requests.map(({url, headers}) => [
+      new URL(url).pathname,
+      headers.get('authorization'),
+    ]),
+    [
+      ['/responses', 'Bearer tok-1'],
+      ['/responses', 'Bearer tok-2'],
+    ],
+  );
+  const finish = chunks.at(-1);
+  assert.ok(finish?.type === 'finish');
+  assert.partialDeepStrictEqual(finish.replayState, {
+    response: {kind: 'pi-ai', api: 'openai-responses'},
+  });
+});
+
+test('stock route ends a second pre-output 401 as a terminal auth error', async (t) => {
+  const http = fakeFetch(
+    t,
+    httpError(401, 'no'),
+    httpError(401, 'private detail'),
+  );
+  const {instance, tokens} = stockRoute();
+  const chunks = await collect(instance.stream(request('claude-sonnet-5')));
+  const reason = finishOf(chunks);
+  assert.equal(reason.kind === 'error' && reason.failure.code, 'AUTH');
+  assert.equal(reason.kind === 'error' && reason.failure.status, 401);
+  // Stock reports zero token usage with the error; no output was yielded.
+  assert.deepEqual(
+    chunks.map(({type}) => type),
+    ['usage', 'finish'],
+  );
+  assert.doesNotMatch(JSON.stringify(chunks), /private detail/);
+  assert.deepEqual(tokens.invalidated, [1]);
+  assert.deepEqual(
+    http.requests.map(({url}) => new URL(url).pathname),
+    ['/v1/messages', '/v1/messages'],
+  );
+});
+
+test('stock route does not refresh other pre-output failures', async (t) => {
+  const http = fakeFetch(t, httpError(403, 'forbidden'));
+  const {instance, tokens} = stockRoute();
+  const reason = finishOf(
+    await collect(instance.stream(request('mai-code-2'))),
+  );
+  assert.equal(reason.kind === 'error' && reason.failure.code, 'AUTH');
+  assert.deepEqual(tokens.invalidated, []);
+  assert.equal(http.requests.length, 1);
+});
+
+test('stock route never refreshes or resends after the first chunk', async (t) => {
+  const http = fakeFetch(
+    t,
+    sse([
+      ...responsesText('x').slice(0, 3),
+      {type: 'error', code: '401', message: '401 unauthorized'},
+    ]),
+  );
+  const {instance, tokens} = stockRoute();
+  const chunks = await collect(instance.stream(request('mai-code-2')));
+  assert.ok(chunks.some((chunk) => chunk.type === 'text-delta'));
+  const reason = finishOf(chunks);
+  assert.equal(reason.kind === 'error' && reason.failure.code, 'AUTH');
+  assert.deepEqual(tokens.invalidated, []);
+  assert.equal(http.requests.length, 1);
+});
+
+test('stock route never resends a prepared conversation to a different account', async (t) => {
+  const tokens = fakeTokens(token(1));
+  const http = fakeFetch(
+    t,
+    () => {
+      tokens.set(token(2, 'https://api.two.githubcopilot.com', 2));
+      return httpError(401, 'expired')();
+    },
+    sse(responsesText('must not send')),
+  );
+  const {instance} = stockRoute(tokens.tokens);
+  await assert.rejects(collect(instance.stream(request('mai-code-2'))), {
+    code: 'AUTH',
+  });
+  assert.equal(http.requests.length, 1);
+});
+
+test('stock route does not resend a tool call cut off by a disconnect', async (t) => {
+  const http = fakeFetch(t, sse(responsesTools.slice(0, 5)));
+  const {instance, tokens} = stockRoute();
+  const chunks = await collect(instance.stream(request('mai-code-2')));
+  const reason = finishOf(chunks);
+  assert.equal(reason.kind, 'error');
+  const finish = chunks.at(-1);
+  assert.ok(finish?.type === 'finish');
+  assert.equal(finish.replayState, undefined);
+  assert.deepEqual(
+    blockEnds(chunks).filter(({type}) => type === 'tool-call'),
+    [],
+  );
+  assert.deepEqual(tokens.invalidated, []);
+  assert.equal(http.requests.length, 1);
+});
+
+test('stock route stops on cancellation after output without resending', async (t) => {
+  const controller = new AbortController();
+  let fetchAborted = false;
+  const http = fakeFetch(t, (init) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(encoder.encode(sseText(responsesTools.slice(0, 4))));
+        init?.signal?.addEventListener('abort', () => {
+          fetchAborted = true;
+          stream.error(init.signal?.reason);
+        });
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: {'content-type': 'text/event-stream'},
+    });
+  });
+  const {instance, tokens} = stockRoute();
+  const chunks: StreamChunk[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const chunk of instance.stream(
+        request('mai-code-2', {signal: controller.signal}),
+      )) {
+        chunks.push(chunk);
+        controller.abort();
+      }
+    },
+    {code: 'ABORTED'},
+  );
+  assert.equal(chunks.length, 1);
+  assert.equal(fetchAborted, true);
+  assert.deepEqual(tokens.invalidated, []);
+  assert.equal(http.requests.length, 1);
+});
+
+test('stock Auto sends nothing when the account logs out before selection', async (t) => {
+  const account = new AbortController();
+  const {instance} = adapter({
+    catalog: {ready: async () => autoSnapshot},
+    stock: new StockCopilot(),
+    tokens: {
+      current: async () => ({...token(1), signal: account.signal}),
+      invalidate: () => assert.fail('a logged-out attempt must not refresh'),
+    },
+  });
+  const http = fakeFetch(t);
+  const stream = instance.stream(request('auto'))[Symbol.asyncIterator]();
+  account.abort();
+  await assert.rejects(stream.next(), {code: 'ABORTED'});
+  assert.equal(http.requests.length, 0);
+});
+
+test('stock route does not resend when the account logs out during a 401 refresh', async (t) => {
+  const account = new AbortController();
+  const {instance} = stockRoute({
+    current: async () => ({...token(1), signal: account.signal}),
+    invalidate: () => account.abort(),
+  });
+  const http = fakeFetch(t, httpError(401, 'expired'));
+  const chunks: StreamChunk[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const chunk of instance.stream(request('mai-code-2'))) {
+        chunks.push(chunk);
+      }
+    },
+    {code: 'ABORTED'},
+  );
+  assert.deepEqual(chunks, []);
+  assert.equal(http.requests.length, 1);
+});
+
+test('stock route publishes no charge when the account logs out mid-stream', async (t) => {
+  const account = new AbortController();
+  const {instance} = stockRoute({
+    current: async () => ({...token(1), signal: account.signal}),
+    invalidate: () => assert.fail('a logged-out attempt must not refresh'),
+  });
+  const http = fakeFetch(t, sse(responsesText('done')));
+  const chunks: StreamChunk[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const chunk of instance.stream(request('mai-code-2'))) {
+        chunks.push(chunk);
+        account.abort();
+      }
+    },
+    {code: 'ABORTED'},
+  );
+  assert.equal(chunks.length, 1);
+  assert.equal(
+    chunks.some(({type}) => type === 'usage' || type === 'finish'),
+    false,
+  );
   assert.equal(http.requests.length, 1);
 });
 
