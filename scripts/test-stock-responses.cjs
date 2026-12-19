@@ -354,6 +354,7 @@ function assertUncommitted(agent, executions) {
 }
 
 // Witness the route: only the stock adapter writes Pi's v2 replay format.
+// A two-tool turn saves two assistant messages: the calls, then the answer.
 function assertReplayFormat(events, implementation) {
   const formats = events
     .filter(({type}) => type === 'assistant/message')
@@ -364,7 +365,7 @@ function assertReplayFormat(events, implementation) {
   }
 }
 
-async function completeTurn(root, implementation = 'stock') {
+async function completeTurn({root, implementation = 'stock'} = {}) {
   await withLoop(
     [
       () => sse(responseEvents([reasoning, ...toolItems])),
@@ -398,7 +399,7 @@ if (phase) {
 }
 if (phase === 'write') {
   test(`write a completed ${implementation} turn`, {timeout: 10000}, () =>
-    completeTurn(root, implementation),
+    completeTurn({root, implementation}),
   );
 } else if (phase === 'resume') {
   test(
@@ -437,7 +438,7 @@ if (phase === 'write') {
   test(
     'candidate route continues a real Harness turn with two distinct tool results',
     {timeout: 10000},
-    () => completeTurn(undefined, 'candidate'),
+    () => completeTurn({implementation: 'candidate'}),
   );
   for (const [writer, reader] of [
     ['stock', 'stock'],
