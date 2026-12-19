@@ -24,6 +24,7 @@ import {
 } from '../../auth/access-token.ts';
 import {
   selectableCatalog,
+  type CatalogSnapshot,
   type LiveCatalog,
 } from '../../copilot/live-catalog.ts';
 import {pinnedFirst} from '../pinned-models.ts';
@@ -35,6 +36,7 @@ import {
 import {type ImageLoader} from './transcript.ts';
 import {aborted, waitFor, tokenError} from './request-errors.ts';
 import {type BoundCall, streamCall} from './stream-call.ts';
+import {type StockCopilot, usesStockProtocol} from './stock-copilot.ts';
 
 /** Name of the bridge in the Harness model picker. */
 const BRIDGE_PROVIDER_NAME = 'GitHub Copilot Bridge';
@@ -58,6 +60,7 @@ export class BridgeAdapter extends LlmAdapter {
       readonly managedModel?: () => string | undefined;
       /** Load image bytes for a vision request; without it image blocks are rejected. */
       readonly loadImage?: ImageLoader | undefined;
+      readonly stock?: StockCopilot;
     } = {},
   ) {
     super();
@@ -89,7 +92,7 @@ export class BridgeAdapter extends LlmAdapter {
       model.supported && !hidden.has(model.id)
         ? [
             {
-              ...modelInfo(model, this.options.loadImage !== undefined),
+              ...modelInfo(model, this.hasVision(model)),
               ...(model.id === managedModel
                 ? {badge: {text: 'Org default', tone: 'neutral'}}
                 : {}),
@@ -104,10 +107,8 @@ export class BridgeAdapter extends LlmAdapter {
     model: string,
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    return resolvedInfo(
-      (await this.supported(model, signal)).model,
-      this.options.loadImage !== undefined,
-    );
+    const selected = (await this.supported(model, signal)).model;
+    return resolvedInfo(selected, this.hasVision(selected));
   }
 
   override async prepareCall(
@@ -129,10 +130,18 @@ export class BridgeAdapter extends LlmAdapter {
       }
       throw tokenError(error);
     }
-    if (selected.generation !== token.generation) {
+    if (selected.snapshot.generation !== token.generation) {
       throw new LlmError(
         'Copilot model catalog changed during preparation; retry the request',
         'DISCOVERY_FAILED',
+      );
+    }
+    if (this.options.stock && usesStockProtocol(definition)) {
+      return this.options.stock.prepareCall(
+        selected.snapshot,
+        token,
+        model,
+        signal,
       );
     }
     const bound: BoundCall = {model: definition, token};
@@ -158,10 +167,17 @@ export class BridgeAdapter extends LlmAdapter {
     yield* prepared.stream(options);
   }
 
+  private hasVision(model: SelectableModel): boolean {
+    return (
+      this.options.loadImage !== undefined &&
+      !(this.options.stock && usesStockProtocol(model))
+    );
+  }
+
   private async supported(
     id: string,
     signal?: AbortSignal,
-  ): Promise<{model: SelectableModel; generation: number}> {
+  ): Promise<{model: SelectableModel; snapshot: CatalogSnapshot}> {
     if (signal?.aborted) {
       throw aborted();
     }
@@ -187,6 +203,6 @@ export class BridgeAdapter extends LlmAdapter {
         'UNKNOWN_MODEL',
       );
     }
-    return {model, generation: snapshot.generation};
+    return {model, snapshot};
   }
 }

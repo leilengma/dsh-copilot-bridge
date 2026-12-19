@@ -92,6 +92,10 @@ Every sign-out, completed sign-in and configured-host change **unsets `hiddenMod
 
 Hiding every supported model removes the bridge group from the picker while leaving the full management table restorable. Existing sessions can still resolve supported hidden models. The bridge never wraps or filters the native provider's model listing.
 
+### Experimental stock adapter (development only)
+
+Set `experimentalStockAdapter: true` in the bridge plugin's `config` to test concrete-model Responses and Messages calls through Harness's stock `PiAiAdapter`. This requires `@deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.5` to be available to the bridge. The candidate accepts text only and is not qualified for live use. Auto and other protocols still use the existing route. Leave the flag unset or set it to `false` to keep the existing behavior for all calls.
+
 ## Installation and pnpm build approvals
 
 The published package bundles the reachable Anthropic Messages, OpenAI Responses and OpenAI Completions transports. `@earendil-works/pi-ai` is a **development/build dependency**, not a production dependency: installing the prepared npm package/tarball does not install its unused Google GenAI/protobufjs dependency tree. Third-party license texts are included in `THIRD_PARTY_NOTICES.txt`.

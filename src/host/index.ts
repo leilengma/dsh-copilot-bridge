@@ -30,6 +30,7 @@ import {readBridgeAccount} from './harness/bridge-credentials.ts';
 import {AccessTokenManager} from './auth/access-token.ts';
 import {LiveCatalog, selectableCatalog} from './copilot/live-catalog.ts';
 import {BridgeAdapter} from './harness/llmAdapter/bridge-adapter.ts';
+import {StockCopilot} from './harness/llmAdapter/stock-copilot.ts';
 import type {ImageAttachment} from './harness/llmAdapter/transcript.ts';
 import {normalizeEnterpriseDomain} from './copilot/enterprise.ts';
 import {runCreditsProjection} from './harness/run-credits.ts';
@@ -155,6 +156,7 @@ export function apply(ctx: Context, config: Config): void {
       pinned: () => configStore.readPinned(),
       autoTier: () => configStore.readAutoTier(),
       managedModel: () => discovery.managedModel,
+      ...(config.experimentalStockAdapter ? {stock: new StockCopilot()} : {}),
       get loadImage() {
         const attachments = llmCtx.get('attachments');
         if (attachments === undefined) {

@@ -16,10 +16,12 @@ export interface Config {
   hiddenModels: Volatile<string[]>;
   pinnedModels: Volatile<string[]>;
   autoTier: Volatile<CopilotAutoTier | ''>;
+  experimentalStockAdapter?: boolean;
 }
 
 /** Schema supplied to the Harness loader; its parsed fields are volatile refs. */
 export const Config = z.object({
+  experimentalStockAdapter: z.boolean().default(false),
   autoTier: z
     .union([
       ...COPILOT_AUTO_TIERS.map((tier) => z.const(tier)),

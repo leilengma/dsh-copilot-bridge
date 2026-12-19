@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import {test, type TestContext} from 'node:test';
 import {Context} from '@deepseek-ai/cordis';
-import {attributionHeaders, LlmAdapter, LlmRuntime} from '@deepseek-ai/dsh-llm';
+import {
+  attributionHeaders,
+  LlmAdapter,
+  LlmRuntime,
+  MessageId,
+  ToolCallId,
+} from '@deepseek-ai/dsh-llm';
 import {createVolatile, updateVolatile} from '@deepseek-ai/cosmokit';
 import {
   credentialKey,
@@ -76,6 +82,7 @@ function host(
     pinned?: string[];
     readOnly?: boolean;
     failSettings?: boolean;
+    experimentalStockAdapter?: boolean;
   } = {},
 ) {
   const ctx = new Context();
@@ -279,7 +286,15 @@ function host(
         Object.defineProperty(child.fiber, 'entry', {
           value: {options: {id: 'bridge-fixture'}},
         });
-        apply(child, {enterpriseUrl, hiddenModels, pinnedModels, autoTier});
+        apply(child, {
+          enterpriseUrl,
+          hiddenModels,
+          pinnedModels,
+          autoTier,
+          ...(options.experimentalStockAdapter
+            ? {experimentalStockAdapter: true}
+            : {}),
+        });
       },
     });
   const plugin = mount();
@@ -1131,6 +1146,206 @@ test('composed vision uses verified Harness attachment bytes, and never advertis
       .inputModalities,
     ['text'],
   );
+});
+
+test('stock candidate dispatches both protocols and freezes the prepared model and account', async (t) => {
+  const h = host(t, {experimentalStockAdapter: true});
+  const prepare = (model: string) =>
+    h.runtime.prepareCall({provider: BRIDGE_PROVIDER, model});
+  await h.picker();
+  const responses = await prepare('gpt-6');
+  const messages = await prepare('claude-sonnet-5');
+  h.infer(async (init) => {
+    const path = new URL(h.requests.at(-1)!.url).pathname;
+    assert.equal(init?.redirect, 'error');
+    assert.equal(
+      new Headers(init?.headers).get('authorization'),
+      'Bearer fixture-access-1',
+    );
+    const body = String(init?.body);
+    const usage = {input_tokens: 8, output_tokens: 1};
+    const text = 'The result is seven.';
+    let events;
+    if (path === '/responses') {
+      assert.match(body, /"type":"function_call"/);
+      assert.match(
+        body,
+        /"type":"function_call_output","call_id":"call_lookup"/,
+      );
+      events = [
+        {type: 'response.created', response: {id: 'resp_probe'}},
+        {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: {
+            type: 'message',
+            id: 'msg_probe',
+            role: 'assistant',
+            content: [],
+          },
+        },
+        {type: 'response.output_text.delta', output_index: 0, delta: text},
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'message',
+            id: 'msg_probe',
+            role: 'assistant',
+            content: [{type: 'output_text', text}],
+          },
+        },
+        {
+          type: 'response.completed',
+          response: {id: 'resp_probe', status: 'completed', usage},
+        },
+      ];
+    } else {
+      assert.equal(path, '/v1/messages');
+      assert.match(body, /"type":"tool_use"/);
+      assert.match(body, /"type":"tool_result","tool_use_id":"call_lookup"/);
+      events = [
+        {type: 'message_start', message: {id: 'msg_probe', content: [], usage}},
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: {type: 'text', text: ''},
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: {type: 'text_delta', text},
+        },
+        {type: 'content_block_stop', index: 0},
+        {type: 'message_delta', delta: {stop_reason: 'end_turn'}, usage},
+        {type: 'message_stop'},
+      ];
+    }
+    assert.match(body, /seven/);
+    return new Response(
+      events
+        .map(
+          (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+        )
+        .join(''),
+      {
+        headers: {'content-type': 'text/event-stream'},
+      },
+    );
+  });
+  const run = (prepared: typeof responses) =>
+    collect(
+      prepared.stream({
+        ...prepared.config,
+        tools: [
+          {
+            name: 'lookup',
+            description: 'Look up a value',
+            parameters: {type: 'object'},
+          },
+        ],
+        messages: [
+          {role: 'user', content: [{type: 'text', text: 'Look up 7'}]},
+          {
+            role: 'assistant',
+            id: MessageId('tool-request'),
+            source: {
+              kind: 'model',
+              provider: BRIDGE_PROVIDER,
+              model: prepared.config.model,
+            },
+            content: [
+              {
+                type: 'tool-call',
+                id: ToolCallId('call_lookup'),
+                name: 'lookup',
+                arguments: '{"n":7}',
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            id: MessageId('tool-result'),
+            source: {kind: 'tool', callId: ToolCallId('call_lookup')},
+            toolCallId: ToolCallId('call_lookup'),
+            content: [{type: 'text', text: 'seven'}],
+          },
+        ],
+      }),
+    );
+  const assertProtocol = async (prepared: typeof responses, path: string) => {
+    const chunks = await run(prepared);
+    assert.equal(new URL(h.requests.at(-1)!.url).pathname, path);
+    assert.ok(chunks.some((chunk) => chunk.type === 'usage'));
+    const finish = chunks.find((chunk) => chunk.type === 'finish');
+    assert.equal(finish?.reason.kind, 'stop', JSON.stringify(chunks));
+    assert.partialDeepStrictEqual(finish.replayState, {
+      response: {
+        kind: 'pi-ai',
+        api: path === '/responses' ? 'openai-responses' : 'anthropic-messages',
+      },
+    });
+    assert.equal(
+      chunks
+        .flatMap((chunk) => (chunk.type === 'text-delta' ? [chunk.text] : []))
+        .join(''),
+      'The result is seven.',
+    );
+  };
+  await assertProtocol(await prepare('gpt-6'), '/responses');
+  await assertProtocol(messages, '/v1/messages');
+
+  h.discover(async () =>
+    Response.json({
+      data: modelsPayload.data.map((model) =>
+        model.id === 'gpt-6'
+          ? {...model, supported_endpoints: ['/v1/messages']}
+          : model,
+      ),
+    }),
+  );
+  assert.equal((await h.request('models/refresh', {})).status, 200);
+  await assertProtocol(await prepare('gpt-6'), '/v1/messages');
+  await assertProtocol(responses, '/responses');
+
+  const staleCall = await prepare('gpt-6');
+  h.setAccount(account('fixture-replacement'));
+  await h.picker();
+  const before = h.requests.length;
+  const stale = await run(staleCall);
+  assert.ok(
+    stale.some(
+      (chunk) => chunk.type === 'finish' && chunk.reason.kind === 'aborted',
+    ),
+  );
+  assert.equal(h.requests.length, before);
+});
+
+test('stock candidate does not retry a rejected credential or disclose upstream error text', async (t) => {
+  const h = host(t, {experimentalStockAdapter: true});
+  await h.picker();
+  const prepared = await h.runtime.prepareCall({
+    provider: BRIDGE_PROVIDER,
+    model: 'gpt-6',
+  });
+  const before = h.requests.length;
+  h.infer(async () =>
+    Response.json(
+      {error: {message: 'rejected Bearer fixture-access-1'}},
+      {status: 401},
+    ),
+  );
+  const chunks = await collect(
+    prepared.stream({
+      ...prepared.config,
+      messages: [{role: 'user', content: [{type: 'text', text: 'Hello'}]}],
+    }),
+  );
+  assert.equal(h.requests.length - before, 1);
+  const finish = chunks.find((chunk) => chunk.type === 'finish');
+  assert.equal(finish?.reason.kind, 'error');
+  assert.equal(finish.reason.failure.code, 'AUTH');
+  assert.doesNotMatch(JSON.stringify(chunks), /fixture-access-1/);
 });
 
 test('preparation awaiting old discovery cannot bind the replacement account after its snapshot is ready', async (t) => {
