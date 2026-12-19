@@ -13,7 +13,7 @@ ELECTRON_RUN_AS_NODE=1 "$APP/MacOS/DeepSeek Harness" --conditions=import \
   scripts/test-stock-responses.cjs "$APP/Resources/app.asar/dsh/node_modules"
 ```
 
-The probe uses Harness's real agent loop, native tool executor, and JSONL persistence. Only the upstream and credentials are fixtures. It blocks non-fixture requests, creates a temporary session directory per restart check, and uses separate writer and reader processes. It does not read the desktop profile or contact GitHub Copilot. Here **stock** means the unmodified `PiAiAdapter` with a fixture model and retry budget of zero; **legacy** means the existing built Copilot bridge; **candidate** means the built bridge with `experimentalStockAdapter: true`, so the bridge adapter sends through its account-bound stock `PiAiAdapter`. The candidate loads `@deepseek-ai/dsh-llm-pi-ai` from this repository's `node_modules`; the probe was run with the same version (0.2.2-rc.5) installed in Harness.
+The probe uses Harness's real agent loop, native tool executor, and JSONL persistence. Only the upstream and credentials are fixtures. It blocks non-fixture requests, creates a temporary session directory per restart check, and uses separate writer and reader processes. It does not read the desktop profile or contact GitHub Copilot; only the live check below does. Here **stock** means the unmodified `PiAiAdapter` with a fixture model and retry budget of zero; **legacy** means the existing built Copilot bridge; **candidate** means the built bridge with `experimentalStockAdapter: true`, so the bridge adapter sends through its account-bound stock `PiAiAdapter`. The candidate loads `@deepseek-ai/dsh-llm-pi-ai` from this repository's `node_modules`; the probe was run with the same version (0.2.2-rc.5) installed in Harness.
 
 ## Observed
 
@@ -64,7 +64,33 @@ The probe counts attempts by owner: Responses POSTs, Auto selections, and token 
 
 The unit tests in `tests/bridge-adapter.test.ts` and `tests/host-plugin.test.ts` pin the same rules at the HTTP boundary, for concrete models and Auto. They also cover what the probe cannot observe: the failed attempt yields no Harness chunk, the resend carries the new token, an Auto refresh repeats the whole attempt (selection included), a logout after selection but before inference sends nothing, a logout during the refresh sends nothing, and the bridge never resends after output, cancellation, or a change of account or endpoint. In the probe, a partial stream carries no charge, so its no-charge check covers only the mid-stream logout; the unit tests check that a failed attempt publishes no charge.
 
+## Existing-route regressions and live continuation ([#33](https://github.com/leilengma/dsh-copilot-bridge/issues/33))
+
+Regressions, on Node 24.21.0 and the installed Harness 0.2.2-rc.5: `npm run check` (257 tests), `scripts/test-installed-harness.cjs`, `scripts/test-installed-picker.cjs`, `scripts/test-packed-transports.cjs` against a freshly packed tarball, and this probe (28 tests). All pass.
+
+`scripts/test-live-two-tool.cjs` is the one check that contacts GitHub Copilot. It runs the same Harness agent loop and native tool executor with the built bridge on the candidate route, against a real account. It refuses to run without `COPILOT_BRIDGE_LIVE=1`, so it cannot pass by being skipped. Sign-in uses the bridge's own device-flow route; the token stays in an in-memory credential store and is never written, every credential the process sees is scrubbed from printed output, and the desktop profile is not read. The two tools return random values, so the model cannot answer without them.
+
+```sh
+npm run build
+APP='/Applications/DeepSeek Harness.app/Contents'
+COPILOT_BRIDGE_LIVE=1 COPILOT_BRIDGE_LIVE_MODEL='GPT-6.2 Sol' \
+  COPILOT_BRIDGE_LIVE_ENTERPRISE_URL=<ghe.com host, if any> \
+  ELECTRON_RUN_AS_NODE=1 "$APP/MacOS/DeepSeek Harness" --conditions=import \
+  scripts/test-live-two-tool.cjs "$APP/Resources/app.asar/dsh/node_modules"
+```
+
+Recorded run, on a GitHub Enterprise Cloud (`ghe.com`) Copilot account with `gpt-6.2-sol` over `/responses`:
+
+| Check                | Result                                                                                                                                                                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tool execution       | `alpha` and `beta` each executed once.                                                                                                                                                                                                                                         |
+| Continuation request | The second Responses POST carried both `function_call` items and exactly one `function_call_output` per `call_id` Copilot issued in the first response's stream, each with its own tool's value. The probe sent exactly one POST per assistant message, so nothing was resent. |
+| Completion           | The turn ended `completed`; the answer repeated both values. Both assistant messages were saved in Pi's v2 replay format, so the stock adapter handled the turn.                                                                                                               |
+| Billing              | The run-credits projection read **reported 110,600,000 nano-AIU** for the two responses.                                                                                                                                                                                       |
+| Encrypted reasoning  | The model returned no reasoning item on this short turn, so the live run does not exercise reasoning replay; the fixture checks above do.                                                                                                                                      |
+
+A github.com account with no Copilot models enabled for the picker (every `/models` row `model_picker_enabled: false`) cannot run the probe: the bridge offers no model, and the probe stops before inference and lists the catalog rows.
+
 ## Before switching the route
 
-- Re-run existing-route regressions alongside the candidate checks.
-- Record a separately approved **live Copilot two-tool continuation on the candidate route**. No live test was run here. Keep the existing route and ship the compatibility note only with a qualified switch.
+- Switch the route and add the **Compatibility** entry to `CHANGELOG.md` in the same commit ([#34](https://github.com/leilengma/dsh-copilot-bridge/issues/34)).
