@@ -5,7 +5,7 @@ import tseslint from 'typescript-eslint';
 export default [
   {ignores: ['lib/**', 'dist/**']},
   {
-    files: ['{src,tests}/**/*.{ts,tsx}'],
+    files: ['{src,tests}/**/*.{ts,tsx}', 'tsdown.config.ts'],
     languageOptions: {parser: tseslint.parser},
     plugins: {'@typescript-eslint': tseslint.plugin},
     rules: {
