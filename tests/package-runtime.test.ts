@@ -2,11 +2,158 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {builtinModules} from 'node:module';
 import {test} from 'node:test';
-import {build} from 'esbuild';
+import {parseAst} from 'rolldown/parseAst';
+
+type ShippedFile = 'lib/index.js' | 'lib/client.js';
+type ImportKind = 'static' | 'dynamic' | 'require';
+
+interface AllowedImport {
+  file: ShippedFile;
+  packageName: string;
+  kind: ImportKind;
+  reason: string;
+}
+
+// Every package the shipped bundles may still load at run time. Each entry is
+// one package in one file with one kind of import; subpaths map to their
+// package. The test fails on unlisted, stale or undeclared entries.
+const ALLOWED_IMPORTS: readonly AllowedImport[] = [
+  ...['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-credentials'].map(
+    (packageName): AllowedImport => ({
+      file: 'lib/index.js',
+      packageName,
+      kind: 'static',
+      reason:
+        'Peer dependency: Harness provides it and the plugin must use the host copy.',
+    }),
+  ),
+  ...['@deepseek-ai/schemastery', 'undici', 'zod'].map(
+    (packageName): AllowedImport => ({
+      file: 'lib/index.js',
+      packageName,
+      kind: 'static',
+      reason:
+        'Declared dependency, installed with the plugin and deliberately not bundled.',
+    }),
+  ),
+  ...['react', '@deepseek-ai/dsh-client-ui-primitives'].map(
+    (packageName): AllowedImport => ({
+      file: 'lib/client.js',
+      packageName,
+      kind: 'require',
+      reason:
+        "Peer dependency: Harness's __ModuleLoader__ answers it with its own copy; any other require throws at run time.",
+    }),
+  ),
+];
+
+// The plugin runs inside Harness's Node host; Rolldown's createRequire helper
+// also adds node:module. Built-ins are never allowed in the browser client.
+const NODE_BUILTINS_ALLOWED_IN: ShippedFile = 'lib/index.js';
+
+// Imports whose specifier is not a string literal, pinned by count. pi-ai
+// lazily loads node:fs, node:os and node:path through one computed import().
+const COMPUTED_IMPORTS: Readonly<Record<string, number>> = {
+  'lib/index.js dynamic': 1,
+};
 
 const pkg = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 );
+
+interface FoundImport {
+  file: ShippedFile;
+  kind: ImportKind;
+  specifier: string | undefined;
+}
+
+function stringLiteral(node: unknown): string | undefined {
+  if (
+    isNode(node) &&
+    node['type'] === 'Literal' &&
+    typeof node['value'] === 'string'
+  ) {
+    return node['value'];
+  }
+  return undefined;
+}
+
+function isNode(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as Record<string, unknown>)['type'] === 'string'
+  );
+}
+
+function findImports(file: ShippedFile): FoundImport[] {
+  const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const found: FoundImport[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (typeof value !== 'object' || value === null) {
+      return;
+    }
+    if (isNode(value)) {
+      const type = value['type'];
+      if (
+        type === 'ImportDeclaration' ||
+        ((type === 'ExportNamedDeclaration' ||
+          type === 'ExportAllDeclaration') &&
+          value['source'])
+      ) {
+        found.push({
+          file,
+          kind: 'static',
+          specifier: stringLiteral(value['source']),
+        });
+      } else if (type === 'ImportExpression') {
+        found.push({
+          file,
+          kind: 'dynamic',
+          specifier: stringLiteral(value['source']),
+        });
+      } else if (type === 'CallExpression') {
+        const callee = value['callee'];
+        const args = value['arguments'];
+        if (
+          isNode(callee) &&
+          callee['type'] === 'Identifier' &&
+          (callee['name'] === 'require' || callee['name'] === '__require') &&
+          Array.isArray(args)
+        ) {
+          found.push({
+            file,
+            kind: 'require',
+            specifier: stringLiteral(args[0]),
+          });
+        }
+      }
+    }
+    for (const child of Object.values(value)) {
+      visit(child);
+    }
+  };
+  visit(parseAst(source));
+  return found;
+}
+
+function isNodeBuiltin(specifier: string): boolean {
+  return (
+    specifier.startsWith('node:') ||
+    builtinModules.includes(specifier.replace(/^node:/, ''))
+  );
+}
+
+function packageOf(specifier: string): string {
+  const parts = specifier.split('/');
+  return specifier.startsWith('@')
+    ? parts.slice(0, 2).join('/')
+    : (parts[0] ?? specifier);
+}
 
 test('pi-ai is a build-time dependency, not an installed plugin dependency', () => {
   assert.equal(pkg.dependencies['@earendil-works/pi-ai'], undefined);
@@ -18,32 +165,57 @@ test('pi-ai is a build-time dependency, not an installed plugin dependency', () 
   assert.deepEqual(lock.packages[''].devDependencies, pkg.devDependencies);
 });
 
-test('the shipped host bundle needs only Harness modules, declared dependencies and Node builtins', async () => {
-  const result = await build({
-    absWorkingDir: new URL('..', import.meta.url).pathname,
-    entryPoints: ['lib/index.js'],
-    bundle: false,
-    write: false,
-    platform: 'node',
-    format: 'esm',
-    metafile: true,
-    logLevel: 'silent',
-  });
-  const imports = Object.values(result.metafile.outputs).flatMap(
-    (output) => output.imports,
-  );
-  assert.ok(
-    imports.some((item) => item.path.startsWith('@deepseek-ai/')),
-    'Harness modules must stay external',
-  );
-  for (const item of imports) {
+test('the shipped bundles import only allowlisted packages', () => {
+  const found = [
+    ...findImports('lib/index.js'),
+    ...findImports('lib/client.js'),
+  ];
+  const computed: Record<string, number> = {};
+  const used = new Set<AllowedImport>();
+  for (const {file, kind, specifier} of found) {
+    if (specifier === undefined) {
+      const key = `${file} ${kind}`;
+      computed[key] = (computed[key] ?? 0) + 1;
+      continue;
+    }
+    if (isNodeBuiltin(specifier)) {
+      assert.equal(
+        file,
+        NODE_BUILTINS_ALLOWED_IN,
+        `Node built-in ${specifier} in ${file}`,
+      );
+      continue;
+    }
+    const packageName = packageOf(specifier);
+    const entry = ALLOWED_IMPORTS.find(
+      (allowed) =>
+        allowed.file === file &&
+        allowed.kind === kind &&
+        allowed.packageName === packageName,
+    );
+    assert.ok(entry, `unlisted ${kind} import of ${specifier} in ${file}`);
+    used.add(entry);
+  }
+  assert.deepEqual(computed, COMPUTED_IMPORTS, 'computed import specifiers');
+  for (const entry of ALLOWED_IMPORTS) {
     assert.ok(
-      item.path.startsWith('@deepseek-ai/') ||
-        Object.hasOwn(pkg.dependencies, item.path) ||
-        builtinModules.includes(item.path.replace(/^node:/, '')),
-      `unbundled runtime dependency: ${item.path}`,
+      used.has(entry),
+      `stale allowlist entry: ${entry.kind} ${entry.packageName} in ${entry.file}`,
     );
   }
+});
+
+test('every allowlisted package is a declared dependency or peer', () => {
+  for (const {packageName} of ALLOWED_IMPORTS) {
+    assert.ok(
+      Object.hasOwn(pkg.dependencies, packageName) ||
+        Object.hasOwn(pkg.peerDependencies, packageName),
+      `undeclared allowlisted package: ${packageName}`,
+    );
+  }
+});
+
+test('the host bundle embeds pi-ai, no unused provider SDKs, and its notices', () => {
   const source = readFileSync(
     new URL('../lib/index.js', import.meta.url),
     'utf8',
