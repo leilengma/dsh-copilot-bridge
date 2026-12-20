@@ -6,18 +6,11 @@
  *   `window.__ModuleLoader__.load()` envelope, whose `require` resolves the
  *   shared React and Harness client packages.
  */
-import {readFileSync} from 'node:fs';
 import {defineConfig, type UserConfig} from 'tsdown';
+import pkg from './package.json' with {type: 'json'};
 import {writeThirdPartyNotices} from './scripts/third-party-notices.mjs';
 
-const pkg = JSON.parse(
-  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
-) as {
-  name: string;
-  version: string;
-};
-
-const shared = {
+const commonBuildOptions = {
   outDir: 'lib',
   dts: false,
   hash: false,
@@ -35,31 +28,42 @@ const isClientExternal = (id: string) =>
 
 export default defineConfig([
   {
-    ...shared,
+    ...commonBuildOptions,
     entry: {index: 'src/host/index.ts'},
     format: 'esm',
     platform: 'node',
     target: 'node22',
     // Bundle only reachable SDK code, not pi-ai's full install-time dependency tree.
     // Keep Harness module identity and use installed undici and projection schemas.
-    deps: {neverBundle: [/^@deepseek-ai\//, 'undici', 'zod']},
+    deps: {
+      neverBundle: [/^@deepseek-ai\//, 'undici', 'zod'],
+      // The bundled SDKs are checked by tests/package-runtime.test.ts and
+      // listed in THIRD_PARTY_NOTICES.txt, so tsdown's onlyBundle hint is noise.
+      onlyBundle: false,
+    },
     // One file, like esbuild without splitting: inline pi-ai's lazy provider imports.
     outputOptions: {codeSplitting: false},
     hooks: {
       'build:done': (ctx) =>
         writeThirdPartyNotices(
-          ctx.chunks.flatMap((c) => (c.type === 'chunk' ? c.moduleIds : [])),
+          ctx.chunks.flatMap((chunk) =>
+            chunk.type === 'chunk' ? chunk.moduleIds : [],
+          ),
         ),
     },
   },
   {
-    ...shared,
+    ...commonBuildOptions,
     entry: {client: 'src/client/index.tsx'},
     format: 'cjs',
     target: 'es2022',
     // CJS output otherwise forces platform node.
     inputOptions: {platform: 'browser'},
     loader: {'.svg': 'dataurl'},
+    // tsdown 0.23 checks alwaysBundle first, then neverBundle, then externalizes
+    // declared dependencies and peers. alwaysBundle stops that default for
+    // dependencies such as zod; neverBundle keeps the Harness-provided packages
+    // external even when they are not declared peers.
     deps: {
       neverBundle: clientExternals,
       alwaysBundle: (id) => !isClientExternal(id),
