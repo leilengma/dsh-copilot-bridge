@@ -4,8 +4,13 @@ import {builtinModules} from 'node:module';
 import {test} from 'node:test';
 import {parseAst} from 'rolldown/parseAst';
 
-type ShippedFile = 'lib/index.js' | 'lib/client.js';
-type ImportKind = 'static' | 'dynamic' | 'require';
+const SHIPPED_FILES = ['lib/index.js', 'lib/client.js'] as const;
+const IMPORT_KINDS = ['static', 'dynamic', 'require'] as const;
+type ShippedFile = (typeof SHIPPED_FILES)[number];
+type ImportKind = (typeof IMPORT_KINDS)[number];
+type ImportCounts = Partial<
+  Record<ShippedFile, Partial<Record<ImportKind, number>>>
+>;
 
 interface AllowedImport {
   file: ShippedFile;
@@ -53,9 +58,7 @@ const NODE_BUILTINS_ALLOWED_IN: ShippedFile = 'lib/index.js';
 
 // Imports whose specifier is not a string literal, pinned by count. pi-ai
 // lazily loads node:fs, node:os and node:path through one computed import().
-const COMPUTED_IMPORTS: Readonly<Record<string, number>> = {
-  'lib/index.js dynamic': 1,
-};
+const COMPUTED_IMPORTS: ImportCounts = {'lib/index.js': {dynamic: 1}};
 
 const pkg = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
@@ -82,7 +85,8 @@ function isNode(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === 'object' &&
     value !== null &&
-    typeof (value as Record<string, unknown>)['type'] === 'string'
+    'type' in value &&
+    typeof value.type === 'string'
   );
 }
 
@@ -166,16 +170,14 @@ test('pi-ai is a build-time dependency, not an installed plugin dependency', () 
 });
 
 test('the shipped bundles import only allowlisted packages', () => {
-  const found = [
-    ...findImports('lib/index.js'),
-    ...findImports('lib/client.js'),
-  ];
-  const computed: Record<string, number> = {};
+  const found = SHIPPED_FILES.flatMap(findImports);
+  const computed: ImportCounts = {};
   const used = new Set<AllowedImport>();
+  let usesNodeBuiltins = false;
   for (const {file, kind, specifier} of found) {
     if (specifier === undefined) {
-      const key = `${file} ${kind}`;
-      computed[key] = (computed[key] ?? 0) + 1;
+      const counts = (computed[file] ??= {});
+      counts[kind] = (counts[kind] ?? 0) + 1;
       continue;
     }
     if (isNodeBuiltin(specifier)) {
@@ -184,6 +186,7 @@ test('the shipped bundles import only allowlisted packages', () => {
         NODE_BUILTINS_ALLOWED_IN,
         `Node built-in ${specifier} in ${file}`,
       );
+      usesNodeBuiltins = true;
       continue;
     }
     const packageName = packageOf(specifier);
@@ -196,7 +199,19 @@ test('the shipped bundles import only allowlisted packages', () => {
     assert.ok(entry, `unlisted ${kind} import of ${specifier} in ${file}`);
     used.add(entry);
   }
-  assert.deepEqual(computed, COMPUTED_IMPORTS, 'computed import specifiers');
+  for (const file of SHIPPED_FILES) {
+    for (const kind of IMPORT_KINDS) {
+      assert.equal(
+        computed[file]?.[kind] ?? 0,
+        COMPUTED_IMPORTS[file]?.[kind] ?? 0,
+        `computed ${kind} import specifiers in ${file}`,
+      );
+    }
+  }
+  assert.ok(
+    usesNodeBuiltins,
+    `stale rule: no Node built-in imports in ${NODE_BUILTINS_ALLOWED_IN}`,
+  );
   for (const entry of ALLOWED_IMPORTS) {
     assert.ok(
       used.has(entry),
