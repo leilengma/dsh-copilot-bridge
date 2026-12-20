@@ -1,8 +1,11 @@
 // Shared, memory-only setup for the two installed-runtime checks. No desktop services
 // are started: only the installed Loader, LLM registry, native adapter and catalog method.
 const assert = require('node:assert/strict')
+const { realpathSync } = require('node:fs')
+const { createRequire, registerHooks } = require('node:module')
 const path = require('node:path')
 const net = require('node:net')
+const { pathToFileURL } = require('node:url')
 
 const BRIDGE = 'copilot-bridge'
 const BRIDGE_KEY = 'copilot-bridge/github'
@@ -68,11 +71,25 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
     return Response.json(catalog)
   }
 
+  // A packed production-only consumer has no Harness peers: the app supplies
+  // them. Resolve ONLY the plugin entry's @deepseek-ai imports to the installed
+  // host; every SDK/runtime dependency still resolves from the plugin package.
+  const entry = realpathSync(pluginEntry ? path.resolve(pluginEntry) : path.join(__dirname, '../lib/index.js'))
+  const entryUrl = pathToFileURL(entry).href
+  const hostRequire = createRequire(path.join(modules, '__fixture__.cjs'))
+  const peers = registerHooks({ resolve(specifier, context, nextResolve) {
+    if (context.parentURL === entryUrl && specifier.startsWith('@deepseek-ai/')) {
+      return nextResolve(pathToFileURL(hostRequire.resolve(specifier)).href, context)
+    }
+    return nextResolve(specifier, context)
+  } })
+
   let ctx
   const close = async () => {
     try { await ctx?.fiber.dispose() } finally {
       globalThis.fetch = originalFetch
       net.Socket.prototype.connect = originalConnect
+      peers.deregister()
     }
     assert.deepEqual(unexpectedNetwork, [], 'no unexpected network, even if a runtime caught the rejection')
   }
@@ -82,7 +99,7 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
     const { LlmRuntime } = load('dsh-llm')
     const { SessionController } = load('dsh-api-session-controller')
     const piAi = load('dsh-llm-pi-ai')
-    const bridge = require(pluginEntry ? path.resolve(pluginEntry) : '../lib/index.js')
+    const bridge = require(entry)
     ctx = new Context()
     const loader = new Loader(ctx)
     const runtime = new LlmRuntime(ctx)
