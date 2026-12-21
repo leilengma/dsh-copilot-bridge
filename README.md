@@ -22,7 +22,7 @@ alias dsh="'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bi
 dsh plugin --profile desktop add dsh-copilot-bridge
 ```
 
-Restart the app to load the plugin and its client registrations. This installs the latest stable npm release; later plugin updates stay on stable releases within the same major version. To pin an exact release, append `@<version>`, for example `dsh-copilot-bridge@1.2.0`.
+Restart the app to load the plugin and its client registrations. This installs the latest stable npm release; later plugin updates stay on stable releases within the same major version. To pin an exact release, append `@<version>`, for example `dsh-copilot-bridge@1.2.1`.
 
 If you installed the bridge from `github:leilengma/dsh-copilot-bridge`, run the install command above again and restart the app; it replaces the Git install without removing the plugin first.
 
