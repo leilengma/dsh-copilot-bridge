@@ -2,14 +2,14 @@
 // Models uses production components/state with fake fetch, never desktop credentials.
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { build } from 'esbuild'
+import { build } from 'rolldown'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const result = await build({
-  absWorkingDir: root,
-  entryPoints: ['tests/fixtures/models-ui.tsx'],
-  bundle: true, write: false, platform: 'browser', format: 'esm', jsx: 'automatic',
-  alias: { '@deepseek-ai/dsh-client-ui-primitives': `${root}tests/fixtures/ui-primitives.tsx` },
+  cwd: root,
+  input: 'tests/fixtures/models-ui.tsx',
+  write: false, platform: 'browser', output: { format: 'esm' }, transform: { jsx: 'react-jsx' },
+  resolve: { alias: { '@deepseek-ai/dsh-client-ui-primitives': `${root}tests/fixtures/ui-primitives.tsx` } },
 })
 const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Copilot Models — isolated UI fixture</title>
 <style>
@@ -21,7 +21,7 @@ input { padding: 8px; box-sizing: border-box; }
 </style><h1>Copilot Models — isolated UI fixture</h1><p>No desktop profile, credentials, network or inference. Harness presentation primitives are replaced with semantic DOM adapters.</p><div id="root"></div><script type="module" src="/fixture.js"></script></html>`
 const server = createServer((request, response) => {
   if (request.url === '/') { response.setHeader('content-type', 'text/html'); response.end(html) }
-  else if (request.url === '/fixture.js') { response.setHeader('content-type', 'text/javascript'); response.end(result.outputFiles[0].text) }
+  else if (request.url === '/fixture.js') { response.setHeader('content-type', 'text/javascript'); response.end(result.output[0].code) }
   else if (request.url === '/favicon.ico') { response.writeHead(204); response.end() }
   else { response.writeHead(404); response.end() }
 })

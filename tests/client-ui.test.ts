@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
-import {buildSync} from 'esbuild';
+import {build} from 'rolldown';
 import type {CopilotPluginTabs} from '../src/client/plugin-page.tsx';
 import type {UsageDisplay} from '../src/client/account-usage.tsx';
 import type {ModelsTable} from '../src/client/hidden-models-card.tsx';
@@ -13,9 +13,9 @@ import type {RunCredits} from '../src/shared/run-credits.ts';
 type TableProps = Parameters<typeof ModelsTable>[0];
 
 // Bundle TSX in memory: Node's native type stripping deliberately doesn't transform JSX.
-const compiled = buildSync({
-  stdin: {
-    contents: `
+// The entry is virtual; its path only anchors the relative imports at the repo root.
+const entry = fileURLToPath(new URL('../client-ui-entry.js', import.meta.url));
+const entrySource = `
     import { createElement } from 'react'
     import { renderToStaticMarkup } from 'react-dom/server'
     import { CopilotPluginTabs } from './src/client/plugin-page.tsx'
@@ -70,23 +70,31 @@ const compiled = buildSync({
     export const getRevision = authRevision.getSnapshot
     export const subscribeToRevision = authRevision.subscribe
     export const emitRemote = (event, key) => remoteListeners.get(event)?.(key)
-  `,
-    resolveDir: fileURLToPath(new URL('../', import.meta.url)),
-    loader: 'tsx',
-  },
-  bundle: true,
-  write: false,
-  platform: 'node',
-  format: 'cjs',
-  jsx: 'automatic',
-  alias: {
-    '@deepseek-ai/dsh-client-ui-primitives': fileURLToPath(
-      new URL('./fixtures/ui-primitives.tsx', import.meta.url),
-    ),
-  },
-  loader: {'.svg': 'dataurl'},
-  define: {__PLUGIN_VERSION__: '"test"'},
-}).outputFiles[0];
+  `;
+const compiled = (
+  await build({
+    input: entry,
+    write: false,
+    platform: 'node',
+    output: {format: 'cjs'},
+    transform: {jsx: 'react-jsx', define: {__PLUGIN_VERSION__: '"test"'}},
+    resolve: {
+      alias: {
+        '@deepseek-ai/dsh-client-ui-primitives': fileURLToPath(
+          new URL('./fixtures/ui-primitives.tsx', import.meta.url),
+        ),
+      },
+    },
+    moduleTypes: {'.svg': 'dataurl'},
+    plugins: [
+      {
+        name: 'client-ui-entry',
+        resolveId: (id) => (id === entry ? id : null),
+        load: (id) => (id === entry ? entrySource : null),
+      },
+    ],
+  })
+).output[0];
 assert.ok(compiled);
 const bundled = {exports: {}};
 const installedStyles = new Set<{textContent: string}>();
@@ -101,7 +109,7 @@ const document = {
   },
   head: {append: (style: {textContent: string}) => installedStyles.add(style)},
 };
-new Function('require', 'module', 'exports', 'document', compiled.text)(
+new Function('require', 'module', 'exports', 'document', compiled.code)(
   createRequire(import.meta.url),
   bundled,
   bundled.exports,

@@ -41,7 +41,7 @@ export default defineConfig([
       // listed in THIRD_PARTY_NOTICES.txt, so tsdown's onlyBundle hint is noise.
       onlyBundle: false,
     },
-    // One file, like esbuild without splitting: inline pi-ai's lazy provider imports.
+    // One file, no code splitting: inline pi-ai's lazy provider imports.
     outputOptions: {codeSplitting: false},
     hooks: {
       'build:done': (ctx) =>
