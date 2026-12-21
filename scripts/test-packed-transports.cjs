@@ -2,10 +2,6 @@
 // the absolute packed-plugin lib/index.js path. All HTTP is synthetic; sockets
 // are blocked by the shared fixture. No desktop profile or account is touched.
 const assert = require('node:assert/strict')
-const { realpathSync } = require('node:fs')
-const { createRequire, registerHooks } = require('node:module')
-const path = require('node:path')
-const { pathToFileURL } = require('node:url')
 const { createHarnessFixture, BRIDGE } = require('./installed-harness-fixture.cjs')
 
 const BASE = 'https://api.individual.githubcopilot.com'
@@ -56,17 +52,6 @@ async function main() {
       headers: { 'content-type': 'text/event-stream' },
     })
   }]))
-  // A fresh production-only consumer has no Harness peers: the app supplies
-  // them. Resolve ONLY the packed entry's @deepseek-ai imports to that installed
-  // host; every SDK/runtime dependency still resolves from the packed package.
-  const entryUrl = pathToFileURL(realpathSync(process.argv[3])).href
-  const hostRequire = createRequire(path.join(process.argv[2], '__fixture__.cjs'))
-  const peers = registerHooks({ resolve(specifier, context, nextResolve) {
-    if (context.parentURL === entryUrl && specifier.startsWith('@deepseek-ai/')) {
-      return nextResolve(pathToFileURL(hostRequire.resolve(specifier)).href, context)
-    }
-    return nextResolve(specifier, context)
-  } })
   let h
   try {
     h = await createHarnessFixture({ pluginEntry: process.argv[3], catalog, inference })
@@ -128,7 +113,7 @@ async function main() {
     assert.equal(readCredits(), undefined, 'unload must remove the projection')
     console.log('PASS: installed projection accumulates session credits, pairs run credits with closing replies, rebuilds old checkpoints, and unloads with the plugin')
   } finally {
-    try { await h?.close() } finally { peers.deregister() }
+    await h?.close()
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

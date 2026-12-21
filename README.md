@@ -100,7 +100,7 @@ This avoids the bridge's former `@google/genai` / `protobufjs` build-approval pr
 
 ## Development
 
-Requires Node 24 or newer.
+Requires Node 24.11 or newer.
 
 ```sh
 npm ci
@@ -122,7 +122,7 @@ Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Sty
 - `src/shared/contract.ts`: safe request/response types shared by the host and client. `GET /api/copilot-bridge/models` and `POST /api/copilot-bridge/models/refresh` return management rows, including hidden and disabled models, plus `state: loading | ready | error` and an optional last error. They never expose credential payloads or raw Copilot responses.
 - Discovery feeds the bridge picker, resolution and per-model transport selection from one snapshot. Transports use the public `@earendil-works/pi-ai` exports; the Harness-facing route remains `copilot-bridge`.
 
-`lib/` and `THIRD_PARTY_NOTICES.txt` are committed release artifacts. Run `npm run build` before committing. The build traverses the host bundle's package inputs to retain license/notice texts and fails on a missing license. Public pi-ai transport imports are bundled; Harness modules and `undici` remain external. Dependency upgrades require rebuilding and reviewing the vendored transport code and notices.
+`lib/` and `THIRD_PARTY_NOTICES.txt` are committed release artifacts. Run `npm run build` before committing. The build uses the modules tsdown/Rolldown put into the host bundle to retain license/notice texts and fails on a missing license. Public pi-ai transport imports are bundled; Harness modules and `undici` remain external. Dependency upgrades require rebuilding and reviewing the vendored transport code and notices.
 
 For deterministic installed desktop integration, build first and run:
 

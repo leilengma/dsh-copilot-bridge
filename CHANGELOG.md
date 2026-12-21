@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Build release bundles with tsdown instead of a custom esbuild script; the installed plugin is unchanged. `THIRD_PARTY_NOTICES.txt` no longer lists typebox, whose code was never bundled.
+
 ## 1.2.0
 
 ### Added
