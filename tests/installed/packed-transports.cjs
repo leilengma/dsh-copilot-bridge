@@ -1,8 +1,8 @@
-// Same installed Electron/modules arguments as test-installed-harness.cjs, plus
+// Same installed Electron/modules arguments as harness.cjs, plus
 // the absolute packed-plugin lib/index.js path. All HTTP is synthetic; sockets
 // are blocked by the shared fixture. No desktop profile or account is touched.
 const assert = require('node:assert/strict')
-const { createHarnessFixture, BRIDGE } = require('./installed-harness-fixture.cjs')
+const { createHarnessFixture, BRIDGE } = require('./fixture.cjs')
 
 const BASE = 'https://api.individual.githubcopilot.com'
 const text = 'packed transport works'

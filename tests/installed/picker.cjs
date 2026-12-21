@@ -1,9 +1,9 @@
 // Real Loader -> bridge routes -> SessionController picker catalog, with the
 // installed api-remotes Host-to-Gateway event source driving a consumer cache.
 // This is not a browser DOM/WebSocket test; no user profile, credentials or network.
-// ELECTRON_RUN_AS_NODE=1 <Harness executable> scripts/test-installed-picker.cjs <app.asar/dsh/node_modules>
+// ELECTRON_RUN_AS_NODE=1 <Harness executable> tests/installed/picker.cjs <app.asar/dsh/node_modules>
 const assert = require('node:assert/strict')
-const { createHarnessFixture, BRIDGE, BRIDGE_KEY, modelIds, settle } = require('./installed-harness-fixture.cjs')
+const { createHarnessFixture, BRIDGE, BRIDGE_KEY, modelIds, settle } = require('./fixture.cjs')
 
 async function main() {
   const h = await createHarnessFixture()

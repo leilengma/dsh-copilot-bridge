@@ -1,4 +1,4 @@
-// Shared, memory-only setup for the two installed-runtime checks. No desktop services
+// Shared, memory-only setup for the installed-runtime checks. No desktop services
 // are started: only the installed Loader, LLM registry, native adapter and catalog method.
 const assert = require('node:assert/strict')
 const { realpathSync } = require('node:fs')
@@ -74,7 +74,7 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
   // A packed production-only consumer has no Harness peers: the app supplies
   // them. Resolve ONLY the plugin entry's @deepseek-ai imports to the installed
   // host; every SDK/runtime dependency still resolves from the plugin package.
-  const entry = realpathSync(pluginEntry ? path.resolve(pluginEntry) : path.join(__dirname, '../lib/index.js'))
+  const entry = realpathSync(pluginEntry ? path.resolve(pluginEntry) : path.join(__dirname, '../../lib/index.js'))
   const entryUrl = pathToFileURL(entry).href
   const hostRequire = createRequire(path.join(modules, '__fixture__.cjs'))
   const peers = registerHooks({ resolve(specifier, context, nextResolve) {
@@ -208,7 +208,7 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
       assert.deepEqual(modelIds(group.models), modelIds(nativeModels), 'native picker group was changed')
       assert.ok(updates.every(provider => provider === BRIDGE), 'bridge must notify only its own route')
     }
-    return { ctx, loader, runtime, load, records, routes, requests, credentialWrites, settingWrites, updates,
+    return { ctx, loader, runtime, load, records, routes, requests, credentialWrites, settingWrites,
       mount, request, catalog, assertNativeUnchanged, close }
   } catch (error) {
     await close()
@@ -216,4 +216,4 @@ async function createHarnessFixture({ pluginEntry, catalog = modelsPayload, infe
   }
 }
 
-module.exports = { createHarnessFixture, BRIDGE, BRIDGE_KEY, NATIVE, MODEL_IDS, modelIds, settle }
+module.exports = { createHarnessFixture, BRIDGE, BRIDGE_KEY, MODEL_IDS, modelIds, settle }

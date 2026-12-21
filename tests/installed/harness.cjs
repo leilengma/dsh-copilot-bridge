@@ -1,8 +1,8 @@
 // Run with installed Harness Electron in Node mode so app.asar is readable:
-// ELECTRON_RUN_AS_NODE=1 <Harness executable> scripts/test-installed-harness.cjs <app.asar/dsh/node_modules>
+// ELECTRON_RUN_AS_NODE=1 <Harness executable> tests/installed/harness.cjs <app.asar/dsh/node_modules>
 // Only synthetic credentials, fake exchange/discovery and in-memory profile entries.
 const assert = require('node:assert/strict')
-const { createHarnessFixture, BRIDGE, MODEL_IDS, modelIds } = require('./installed-harness-fixture.cjs')
+const { createHarnessFixture, BRIDGE, MODEL_IDS, modelIds } = require('./fixture.cjs')
 
 async function main() {
   const h = await createHarnessFixture()
