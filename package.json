@@ -73,6 +73,7 @@
     "build": "tsdown --config-loader native",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test tests/*.test.ts",
+    "test:installed": "ELECTRON_RUN_AS_NODE=1 \"${DSH_HARNESS_EXECUTABLE:-/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness}\" --import ./tests/installed/setup.ts --test \"tests/installed/*.test.ts\"",
     "format": "prettier --write \"{src,tests}/**/*.{ts,tsx}\" tsdown.config.ts",
     "format:check": "prettier --check \"{src,tests}/**/*.{ts,tsx}\" tsdown.config.ts",
     "lint": "eslint --max-warnings=0 \"{src,tests}/**/*.{ts,tsx}\" tsdown.config.ts",

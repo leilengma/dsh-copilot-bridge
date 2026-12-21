@@ -1,4 +1,4 @@
-// Run with the isolated server from scripts/serve-client-ui-fixture.mjs open in a
+// Run with the isolated server from tests/fixtures/serve-models-ui.mjs open in a
 // task-owned Tabbit page: tabbit-cli nodejs --task <task> < tests/client-ui.browser.js
 // Tabbit supplies page/expect. This tests production React state, not the desktop shell.
 await page.reload({ waitUntil: 'domcontentloaded' })
