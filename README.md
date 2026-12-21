@@ -19,10 +19,12 @@ Use the `dsh` CLI that ships with the desktop app:
 
 ```sh
 alias dsh="'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'"
-dsh plugin --profile desktop add github:leilengma/dsh-copilot-bridge
+dsh plugin --profile desktop add dsh-copilot-bridge
 ```
 
-Restart the app to load the plugin and its client registrations.
+Restart the app to load the plugin and its client registrations. This installs the latest stable npm release; later plugin updates stay on stable releases within the same major version. To pin an exact release, append `@<version>`, for example `dsh-copilot-bridge@1.2.0`.
+
+If you installed the bridge from `github:leilengma/dsh-copilot-bridge`, run the install command above again and restart the app; it replaces the Git install without removing the plugin first.
 
 ## Use
 
@@ -96,7 +98,7 @@ Hiding every supported model removes the bridge group from the picker while leav
 
 The published package bundles the reachable Anthropic Messages, OpenAI Responses and OpenAI Completions transports. `@earendil-works/pi-ai` is a **development/build dependency**, not a production dependency: installing the prepared npm package/tarball does not install its unused Google GenAI/protobufjs dependency tree. Third-party license texts are included in `THIRD_PARTY_NOTICES.txt`.
 
-This avoids the bridge's former `@google/genai` / `protobufjs` build-approval prompt without changing pnpm policy, adding `allowBuilds`, or disabling security checks. A profile containing other plugins or earlier undecided builds can still prompt for those packages. Development checkouts intentionally install pi-ai and build tooling; those are not the published production graph. A Git-source installation can also have package-manager preparation requirements; use the prepared npm package/tarball when verifying this production-only behavior.
+This avoids the bridge's former `@google/genai` / `protobufjs` build-approval prompt without changing pnpm policy, adding `allowBuilds`, or disabling security checks. A profile containing other plugins or earlier undecided builds can still prompt for those packages. Development checkouts intentionally install pi-ai and build tooling; those are not the published production graph.
 
 ## Development
 
@@ -110,7 +112,7 @@ npm run check        # formatting, lint, type checking, release build, and tests
 git diff --check
 ```
 
-Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Prettier checks layout. ESLint requires braced control flow, prefers `const`, and rejects `var` and explicit `any`. Other conventions, such as meaningful names and when to prefer function declarations, remain part of review. Pull requests to `main` run the same `npm run check` on Node 24. Keep Harness loader exports and third-party interface shapes as required by their consumers. Regenerate `lib/` with the build rather than formatting it by hand.
+Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html). Prettier checks layout. ESLint requires braced control flow, prefers `const`, and rejects `var` and explicit `any`. Other conventions, such as meaningful names and when to prefer function declarations, remain part of review. Pull requests to `main` run the same `npm run check` on Node 24. Keep Harness loader exports and third-party interface shapes as required by their consumers. Build output in `lib/` is generated and untracked; do not format or edit it by hand.
 
 - `src/host/index.ts`: host plugin entry point. Constructs services and connects them to Harness events.
   - `harness/`: Harness configuration and credential storage, authenticated routes, model preferences and discovery coordination.
@@ -122,7 +124,7 @@ Handwritten TypeScript in `src/` and `tests/` follows the [Google TypeScript Sty
 - `src/shared/contract.ts`: safe request/response types shared by the host and client. `GET /api/copilot-bridge/models` and `POST /api/copilot-bridge/models/refresh` return management rows, including hidden and disabled models, plus `state: loading | ready | error` and an optional last error. They never expose credential payloads or raw Copilot responses.
 - Discovery feeds the bridge picker, resolution and per-model transport selection from one snapshot. Transports use the public `@earendil-works/pi-ai` exports; the Harness-facing route remains `copilot-bridge`.
 
-`lib/` and `THIRD_PARTY_NOTICES.txt` are committed release artifacts. Run `npm run build` before committing. The build uses the modules tsdown/Rolldown put into the host bundle to retain license/notice texts and fails on a missing license. Public pi-ai transport imports are bundled; Harness modules and `undici` remain external. Dependency upgrades require rebuilding and reviewing the vendored transport code and notices.
+`lib/` and `THIRD_PARTY_NOTICES.txt` are generated by `npm run build` (part of `npm run check`). They are not tracked by Git, but are still included in the published npm package; do not edit or commit them. The build uses the modules tsdown/Rolldown put into the host bundle to retain license/notice texts and fails on a missing license. Public pi-ai transport imports are bundled; Harness modules and `undici` remain external. Dependency upgrades require rebuilding and reviewing the vendored transport code and notices.
 
 For deterministic installed desktop integration, build first and run:
 

@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Install the plugin from npm releases: `dsh plugin --profile desktop add dsh-copilot-bridge` (append `@<version>` to pin a release). `github:` installs of `main` are no longer supported because the repository no longer tracks build output. If you installed from `github:`, run the install command again and restart the app.
 - Build release bundles with tsdown instead of a custom esbuild script; the installed plugin is unchanged. `THIRD_PARTY_NOTICES.txt` no longer lists typebox, whose code was never bundled.
 
 ## 1.2.0
