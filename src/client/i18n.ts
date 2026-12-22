@@ -129,6 +129,10 @@ const EN = {
   logoutAcknowledge: 'I understand and want to sign out of GitHub Copilot',
   cancel: 'Cancel',
   logoutConfirm: 'Sign out',
+  manageCopilot: 'Manage Copilot settings',
+  openExternalTitle: 'Do you want to open the external website?',
+  open: 'Open',
+  copy: 'Copy',
 } as const;
 
 /** Message keys shared by both supported locales. */
@@ -257,6 +261,10 @@ const ZH: Dictionary = {
   logoutAcknowledge: '我确认要退出 GitHub Copilot',
   cancel: '取消',
   logoutConfirm: '退出登录',
+  manageCopilot: '管理 Copilot 设置',
+  openExternalTitle: '是否打开外部网站？',
+  open: '打开',
+  copy: '复制',
 };
 
 /** Built-in translations registered with the Harness locale service. */
