@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Open your GitHub Copilot settings from **GitHub Copilot → Account** when signed in. The new button to the left of **Sign out** shows the settings URL for the signed-in host, with **Open** (in the browser), **Copy**, and **Cancel**.
+
 ## 1.2.1
 
 ### Changed
