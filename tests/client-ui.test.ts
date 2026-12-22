@@ -381,6 +381,10 @@ test('Account owns sign-in and host controls; Models is absent until authenticat
   });
   assert.match(html, />Models</);
   assert.match(html, /Sign out/);
+  assert.ok(
+    html.indexOf('aria-label="Manage Copilot settings"') <
+      html.indexOf('Sign out'),
+  );
   assert.doesNotMatch(
     html,
     /Your credential is available|Select a Copilot model in the model picker/,

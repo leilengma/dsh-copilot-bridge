@@ -2,6 +2,7 @@ import {useEffect, useState} from 'react';
 import {
   Button,
   Input,
+  Modal,
   RiskConfirmation,
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -16,6 +17,54 @@ import {css} from './styles.ts';
 
 declare const __PLUGIN_VERSION__: string;
 const REPOSITORY = 'https://github.com/leilengma/dsh-copilot-bridge';
+
+/**
+ * Asks before leaving for the signed-in host's Copilot settings page, like
+ * the VS Code Copilot extension: open it in the browser, copy it, or cancel.
+ */
+function ExternalLinkDialog({
+  url,
+  onClose,
+}: {
+  readonly url: string | undefined;
+  readonly onClose: () => void;
+}) {
+  useLocaleRevision();
+  return (
+    <Modal
+      open={url !== undefined}
+      onClose={onClose}
+      title={text('openExternalTitle')}
+      description={url ?? ''}
+      closeLabel={text('close')}
+      footer={
+        <>
+          <Button variant='outline' onClick={onClose}>
+            {text('cancel')}
+          </Button>
+          <Button
+            variant='outline'
+            onClick={() => {
+              void writeClipboard(url ?? '').then(onClose);
+            }}
+          >
+            {text('copy')}
+          </Button>
+          <Button
+            variant='primary'
+            data-modal-autofocus
+            onClick={() => {
+              window.open(url, '_blank', 'noopener,noreferrer');
+              onClose();
+            }}
+          >
+            {text('open')}
+          </Button>
+        </>
+      }
+    />
+  );
+}
 
 /**
  * Edits the GitHub Enterprise URL saved in the profile's configuration file.
@@ -133,6 +182,7 @@ export function CopilotAccount({
   const [copied, setCopied] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
+  const [manageUrl, setManageUrl] = useState<string>();
 
   /** Run one Host action, show its status, and report whether it succeeded. */
   const act = async (action: () => Promise<AuthStatus>): Promise<boolean> => {
@@ -207,6 +257,33 @@ export function CopilotAccount({
         <div style={css.row}>
           <StateLabel status={status} />
           <div style={css.actions}>
+            {authenticated ? (
+              <Button
+                variant='outline'
+                aria-label={text('manageCopilot')}
+                title={text('manageCopilot')}
+                onClick={() => {
+                  setManageUrl(
+                    `https://${status.signedInHost ?? status.githubHost}/settings/copilot/features`,
+                  );
+                }}
+              >
+                <svg
+                  width='16'
+                  height='16'
+                  viewBox='0 0 24 24'
+                  fill='none'
+                  stroke='currentColor'
+                  strokeWidth='1.7'
+                  strokeLinecap='round'
+                  aria-hidden='true'
+                >
+                  <path d='M4 8h9M17 8h3M4 16h3M11 16h9' />
+                  <circle cx='15' cy='8' r='2' />
+                  <circle cx='9' cy='16' r='2' />
+                </svg>
+              </Button>
+            ) : null}
             {authenticated ? (
               <Button
                 variant='outline'
@@ -298,6 +375,11 @@ export function CopilotAccount({
           dsh-copilot-bridge v{__PLUGIN_VERSION__}
         </a>
       </p>
+
+      <ExternalLinkDialog
+        url={manageUrl}
+        onClose={() => setManageUrl(undefined)}
+      />
 
       <RiskConfirmation
         open={confirmLogout}
