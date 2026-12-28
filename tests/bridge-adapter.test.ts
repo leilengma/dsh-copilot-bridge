@@ -998,6 +998,7 @@ test('always-adaptive models keep the upstream default with supported, minimal-o
   for (const id of [
     'claude-opus-5.5',
     'claude-sonnet-5.5',
+    'claude-sonnet-5.6',
     'claude-fable-5',
     'claude-fable-5.1',
   ]) {
