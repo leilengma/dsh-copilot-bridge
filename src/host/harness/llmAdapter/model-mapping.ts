@@ -57,6 +57,7 @@ export const ANTHROPIC_THINKING_POLICY: Readonly<
   'claude-sonnet-4.6': 'adaptive',
   'claude-sonnet-5': 'adaptive',
   'claude-sonnet-5.5': 'always-adaptive',
+  'claude-sonnet-5.6': 'always-adaptive',
 };
 
 export type SelectableModel = SupportedCatalogModel | AutoCatalogModel;

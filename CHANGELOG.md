@@ -6,6 +6,10 @@
 
 - Open your GitHub Copilot settings from **GitHub Copilot → Account** when signed in. The new button to the left of **Sign out** shows the settings URL for the signed-in host, with **Open** (in the browser), **Copy**, and **Cancel**.
 
+### Fixed
+
+- Claude Sonnet 5.6 requests no longer send disabled thinking, which Copilot rejected with `INVALID_REQUEST`.
+
 ## 1.2.1
 
 ### Changed

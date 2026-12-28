@@ -53,6 +53,7 @@ export const anthropicThinkingPayload = {
       'claude-opus-5',
       'claude-sonnet-5',
       'claude-sonnet-5.5',
+      'claude-sonnet-5.6',
     ].map((id) =>
       chat(
         id,
