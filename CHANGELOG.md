@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3
+
+### Fixed
+
+- The bridge defaults to adaptive thinking for Copilot Messages models starting at Claude Sonnet 5.5, Opus 5.5, and Fable 5, so newer numeric versions don’t need individual compatibility updates.
+
 ## 1.2.2
 
 ### Added
@@ -8,7 +14,7 @@
 
 ### Fixed
 
-- The bridge defaults to adaptive thinking for Copilot Messages models starting at Claude Sonnet 5.5, Opus 5.5, and Fable 5, so newer numeric versions don’t need individual compatibility updates.
+- Claude Sonnet 5.6 requests no longer send disabled thinking, which Copilot rejected with `INVALID_REQUEST`.
 
 ## 1.2.1
 
