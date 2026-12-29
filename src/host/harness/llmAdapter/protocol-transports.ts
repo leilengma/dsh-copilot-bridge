@@ -11,7 +11,7 @@ import {
 import {streamSimple as openaiCompletions} from '@earendil-works/pi-ai/api/openai-completions';
 import {streamSimple as openaiResponses} from '@earendil-works/pi-ai/api/openai-responses';
 import {type CatalogProtocol} from '../../copilot/live-catalog.ts';
-import {ANTHROPIC_THINKING_POLICY} from './model-mapping.ts';
+import {anthropicThinkingPolicy} from './model-mapping.ts';
 
 /** One public pi-ai transport per protocol, accepting the shared simple options. */
 type BridgeTransport = (
@@ -26,7 +26,7 @@ export const PROTOCOL_TRANSPORTS: Record<CatalogProtocol, BridgeTransport> = {
     // streamSimple unconditionally sends disabled when reasoning is absent.
     // Always-on models need stream's explicit adaptive switch, without an invented effort.
     return options.reasoning === undefined &&
-      ANTHROPIC_THINKING_POLICY[model.id] === 'always-adaptive'
+      anthropicThinkingPolicy(model.id, model.api) === 'always-adaptive'
       ? anthropicMessages(anthropicModel, context, {
           ...options,
           thinkingEnabled: true,
