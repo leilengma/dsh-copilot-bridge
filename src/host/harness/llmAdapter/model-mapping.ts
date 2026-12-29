@@ -43,22 +43,47 @@ const ANTHROPIC_ADAPTIVE_EFFORTS: readonly AnthropicEffort[] = [
 /** Request ceiling when Copilot does not advertise `max_output_tokens`. */
 export const FALLBACK_MAX_TOKENS = 16_384;
 
-/** Exact Copilot IDs, not protocol inference. Sources and default policy: README §Thinking compatibility. */
-export const ANTHROPIC_THINKING_POLICY: Readonly<
-  Record<string, 'adaptive' | 'always-adaptive'>
-> = {
-  'claude-fable-5': 'always-adaptive',
-  'claude-fable-5.1': 'always-adaptive',
-  'claude-haiku-5.5': 'adaptive',
-  'claude-opus-4.7': 'adaptive',
-  'claude-opus-4.8': 'adaptive',
-  'claude-opus-5': 'adaptive',
-  'claude-opus-5.5': 'always-adaptive',
-  'claude-sonnet-4.6': 'adaptive',
-  'claude-sonnet-5': 'adaptive',
-  'claude-sonnet-5.5': 'always-adaptive',
-  'claude-sonnet-5.6': 'always-adaptive',
-};
+const ALWAYS_ADAPTIVE_SINCE = new Map<string, readonly [number, number]>([
+  ['sonnet', [5, 5]],
+  ['opus', [5, 5]],
+  ['fable', [5, 0]],
+]);
+
+/** Exact older IDs that support adaptive thinking but can still turn it off. */
+const OPTIONAL_ADAPTIVE_IDS = new Set([
+  'claude-haiku-5.5',
+  'claude-opus-4.7',
+  'claude-opus-4.8',
+  'claude-opus-5',
+  'claude-sonnet-4.6',
+  'claude-sonnet-5',
+]);
+
+/** Compatibility heuristic for Messages only; see README §Thinking compatibility. */
+export function anthropicThinkingPolicy(
+  id: string,
+  protocol: CatalogProtocol,
+): 'adaptive' | 'always-adaptive' | undefined {
+  if (protocol !== 'anthropic-messages') {
+    return undefined;
+  }
+  const match = /^claude-([a-z]+)-([1-9]\d*)(?:\.(0|[1-9]\d*))?$/.exec(id);
+  if (match) {
+    const [, family = '', major, minor = '0'] = match;
+    const threshold = ALWAYS_ADAPTIVE_SINCE.get(family);
+    if (threshold) {
+      const [minMajor, minMinor] = threshold;
+      const majorVersion = Number(major);
+      if (
+        majorVersion > minMajor ||
+        (majorVersion === minMajor && Number(minor) >= minMinor)
+      ) {
+        return 'always-adaptive';
+      }
+    }
+  }
+  return OPTIONAL_ADAPTIVE_IDS.has(id) ? 'adaptive' : undefined;
+}
 
 export type SelectableModel = SupportedCatalogModel | AutoCatalogModel;
 
@@ -71,10 +96,9 @@ function supportedEfforts(
   model: Pick<SupportedCatalogModel, 'id' | 'protocol' | 'reasoningEfforts'>,
 ): readonly ThinkingLevel[] {
   const levels =
-    model.protocol === 'anthropic-messages' &&
-    Object.hasOwn(ANTHROPIC_THINKING_POLICY, model.id)
-      ? ANTHROPIC_ADAPTIVE_EFFORTS
-      : THINKING_LEVELS;
+    anthropicThinkingPolicy(model.id, model.protocol) === undefined
+      ? THINKING_LEVELS
+      : ANTHROPIC_ADAPTIVE_EFFORTS;
   return levels.filter((level) => model.reasoningEfforts.includes(level));
 }
 
@@ -118,11 +142,7 @@ export function piModel(
   baseUrl: string,
 ): Model<CatalogProtocol> {
   const efforts = supportedEfforts(model);
-  const thinking =
-    model.protocol === 'anthropic-messages' &&
-    Object.hasOwn(ANTHROPIC_THINKING_POLICY, model.id)
-      ? ANTHROPIC_THINKING_POLICY[model.id]
-      : undefined;
+  const thinking = anthropicThinkingPolicy(model.id, model.protocol);
   return {
     id: model.id,
     name: model.name,

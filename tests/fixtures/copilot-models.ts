@@ -41,7 +41,7 @@ export const opus55Payload = {
   ],
 };
 
-/** Exact adaptive IDs verified in pi-ai 1.3.0's Copilot metadata, plus a genuine budget model. */
+/** Known and hypothetical adaptive models, plus a genuine budget model. */
 export const anthropicThinkingPayload = {
   data: [
     ...[
@@ -54,6 +54,9 @@ export const anthropicThinkingPayload = {
       'claude-sonnet-5',
       'claude-sonnet-5.5',
       'claude-sonnet-5.6',
+      'claude-sonnet-5.10',
+      'claude-opus-6',
+      'claude-fable-5.2',
     ].map((id) =>
       chat(
         id,

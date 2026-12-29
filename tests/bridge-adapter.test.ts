@@ -999,8 +999,11 @@ test('always-adaptive models keep the upstream default with supported, minimal-o
     'claude-opus-5.5',
     'claude-sonnet-5.5',
     'claude-sonnet-5.6',
+    'claude-sonnet-5.10',
+    'claude-opus-6',
     'claude-fable-5',
     'claude-fable-5.1',
+    'claude-fable-5.2',
   ]) {
     for (const efforts of [['low', 'medium', 'high'], ['minimal'], []]) {
       const source = anthropicThinkingPayload.data.find(
@@ -1134,6 +1137,31 @@ test('genuine legacy Haiku retains minimal budget thinking and no-effort off beh
     display: 'summarized',
   });
   assert.equal(http.requests[2]?.body.output_config, undefined);
+});
+
+test('Messages IDs below the always-adaptive thresholds or with unknown suffixes keep no-effort thinking off', async (t) => {
+  const source = opus55Payload.data[0]!;
+  const ids = [
+    'claude-sonnet-5.4',
+    'claude-opus-5.4',
+    'claude-fable-4.9',
+    'claude-sonnet-5.10-preview',
+    'claude-opus-5',
+  ];
+  const models = projectCatalog({data: ids.map((id) => ({...source, id}))});
+  const http = fakeFetch(t, ...ids.map(() => sse(anthropicText('ok'))));
+  const {instance} = adapter({
+    catalog: {ready: async () => ({generation: 1, models})},
+  });
+  for (const id of ids) {
+    const chunks = await collect(instance.stream(request(id)));
+    assert.deepEqual(finishOf(chunks), {kind: 'stop'});
+    assert.deepEqual(
+      http.requests.at(-1)?.body.thinking,
+      {type: 'disabled'},
+      id,
+    );
+  }
 });
 
 test('adaptive compatibility never selects a protocol by model name or applies to unknown Messages models', async (t) => {
